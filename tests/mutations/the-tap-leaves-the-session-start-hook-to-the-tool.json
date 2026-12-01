@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            return  # a hook's call: the tool itself decides (pin_from_hook)\n",
+  "after": "            pass\n",
+  "tests": [
+    "tests/test_session_start_hook.py::test_the_tap_leaves_the_hook_s_call_to_the_tool"
+  ]
+}

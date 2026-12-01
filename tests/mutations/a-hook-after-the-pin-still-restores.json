@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if outcome in (\"pinned\", \"already\"):\n",
+  "after": "    if outcome == \"pinned\":\n",
+  "tests": [
+    "tests/test_session_start_hook.py::test_a_hook_after_the_pin_still_claims_the_names_back"
+  ]
+}

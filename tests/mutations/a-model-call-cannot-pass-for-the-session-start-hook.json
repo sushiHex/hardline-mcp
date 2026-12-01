@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "    if \"x-codex-turn-metadata\" in meta:\n        return None, \"a call from a turn, not a hook\"\n",
+  "after": "    if False:\n        return None, \"a call from a turn, not a hook\"\n",
+  "tests": [
+    "tests/test_session_start_hook.py::test_anything_else_is_not_the_hook"
+  ]
+}
