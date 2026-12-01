@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "    if \"callId\" in meta:\n",
+  "after": "    if False:\n",
+  "tests": [
+    "tests/test_session_start_hook.py::test_anything_else_is_not_the_hook"
+  ]
+}

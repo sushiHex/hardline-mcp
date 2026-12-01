@@ -1454,12 +1454,15 @@ def _restore_policy(thread: str | None) -> str | None:
     return None
 
 
-def _restore_pending() -> None:
+def _restore_pending(wait: float = 0) -> None:
     """Claim this Codex thread's names back. The wake's poll runs it, through
-    ``_regain_lanes``; no tool does. Every failure is caught and published."""
+    ``_regain_lanes``, and so does ``session_start`` (waiting up to ``wait``
+    seconds for a claim or a poll's attempt already running, so the turn its
+    hook starts begins with the names held). Every failure is caught and
+    published."""
     if _pinned_thread() is None:  # a Claude wake, or nothing called yet
         return
-    if not _claim_mutex.acquire(blocking=False):
+    if not _claim_mutex.acquire(blocking=wait > 0, timeout=wait if wait > 0 else -1):
         return  # an explicit claim is running; the next eligible poll retries
     try:
         _restore_attempt()
@@ -2041,6 +2044,44 @@ async def server_info() -> dict:
             "policy": "prefer-more-weekly-headroom; Claude reserve is fail-closed",
         },
     }
+
+
+# How long ``session_start`` waits for a restoration already running. Codex's
+# hook timeout must be longer (docs/codex-queue-wake.md: 10 s).
+_HOOK_RESTORE_WAIT_S = 5.0
+
+
+@mcp.tool()
+async def session_start(thread: str = "", source: str = "", ctx: Context | None = None) -> str:
+    """For Codex's SessionStart hook only; a model has no reason to call it.
+
+    Codex runs the hook at the start of a session's first turn, with
+    ``thread="${session_id}"`` and ``source="${source}"``. It pins this
+    server's Codex wake to that thread and claims the thread's names back
+    before returning, so the turn begins with them held and new mail
+    announced - instead of whenever the model first calls hardline. The
+    claim back is one attempt, waiting at most a few seconds for one already
+    running; the wake's poll finishes whatever it leaves. A call that is not
+    the hook's does only what any tool call does. Returns nothing, so nothing
+    is added to the conversation. See docs/codex-queue-wake.md, "Pinned at
+    the first turn".
+    """
+    try:
+        meta = ctx.request_context.meta if ctx is not None else None
+        meta = meta.model_dump(by_alias=True) if meta is not None else None
+    except Exception:  # noqa: BLE001 - outside a request: no metadata
+        meta = None
+    own, why = codex_queue.hook_thread(meta, thread, source)
+    if own is None or not _codex_wake:
+        channel._log(f"session_start ignored: {why or 'no Codex connection'}")
+        return ""
+    outcome = _codex_wake[0].pin_from_hook(own)
+    channel._log(f"session_start ({source}): {outcome} {own}")
+    if outcome in ("pinned", "already"):
+        # "already": a repeated hook, or one after the model's first call
+        # pinned the thread - its names may still be unclaimed.
+        await _in_thread(_restore_pending, _HOOK_RESTORE_WAIT_S)
+    return ""
 
 
 @mcp.tool()

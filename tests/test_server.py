@@ -528,6 +528,7 @@ async def test_tool_roster_is_exactly_this():
         "ack",
         "history",
         "list_agents",
+        "session_start",
         "register_session",
         "release_session",
         "server_info",
