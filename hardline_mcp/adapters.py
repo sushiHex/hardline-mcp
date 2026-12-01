@@ -520,13 +520,15 @@ def _codex_sandbox_started(
          sys.executable, "-I", "-c", _CODEX_POLICY_PROBE, cwd or ".", *withheld, "--", *denied],
         env=probe_env,
         cwd=cwd,
-        timeout_s=_CODEX_ISOLATION_TIMEOUT_S,
+        timeout_s=_CODEX_POLICY_STARTUP_TIMEOUT_S,
         on_spawn=on_spawn,
     )
 
 
 _CODEX_REQUIRED_FEATURES = ("apps", "plugins")
 _CODEX_ISOLATION_TIMEOUT_S = 15
+# MXC cold startup has a separate allowance; every policy check still must pass.
+_CODEX_POLICY_STARTUP_TIMEOUT_S = 60
 
 # Load NO settings.json layer. Measured rather than assumed: with the host's
 # settings loaded, a blanket `Bash(*)` permission overrides Claude Code's
