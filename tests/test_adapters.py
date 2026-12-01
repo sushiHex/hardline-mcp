@@ -1159,6 +1159,36 @@ def test_the_preflight_probes_the_workdir_and_every_existing_denial(
     assert all(os.path.exists(path) for path in denied)  # a missing one proves nothing
 
 
+@pytest.mark.parametrize("clean", [False, True], ids=["default", "clean"])
+def test_policy_probe_allows_cold_sandbox_startup(
+    monkeypatch, windows, secret_home, tmp_path, clean
+):
+    """A valid cold MXC startup may outlast the short CLI discovery budget."""
+    communicate = _FakePopen.communicate
+
+    def cold_start(process, input=None, timeout=None):
+        if not process.killed and timeout is not None and timeout < 20:
+            process._exc = subprocess.TimeoutExpired("codex sandbox", timeout)
+        return communicate(process, input=input, timeout=timeout)
+
+    monkeypatch.setattr(_FakePopen, "communicate", cold_start)
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=""))
+    pin = ["-c", 'default_permissions="hardline-cold-start"',
+           "-c", 'windows.sandbox="mxc"']
+    out = _real_sandbox_started("codex", pin, dict(os.environ), str(tmp_path), clean=clean)
+
+    assert out["ok"] is True, out
+    assert len(calls) == 1
+    assert calls[0]["kwargs"]["timeout"] == 60
+    assert adapters._CODEX_ISOLATION_TIMEOUT_S == 15
+    argv = calls[0]["cmd"]
+    assert argv[:5] == ["codex", "sandbox", "--permission-profile",
+                       "hardline-cold-start", "--include-managed-config"]
+    assert adapters._CODEX_POLICY_PROBE in argv
+    assert adapters._CODEX_ENV_CANARY in argv
+    assert calls[0]["kwargs"]["env"][adapters._CODEX_ENV_CANARY]
+
+
 def test_the_preflight_loads_managed_requirements_as_exec_does(monkeypatch, secret_home, tmp_path):
     """`codex sandbox` fetches the cloud requirements bundle only for a profile
     named with --permission-profile and --include-managed-config, while
