@@ -55,12 +55,16 @@ def live():
     proc.wait()
 
 
-def ctx(thread=THREAD, source="user"):
-    """A tool Context whose request carries Codex's ``_meta``."""
-    data = meta(thread=thread, source=source)
+def ctx_of(data):
+    """A tool Context whose request's ``_meta`` is ``data``."""
     return SimpleNamespace(
         request_context=SimpleNamespace(meta=SimpleNamespace(model_dump=lambda **_: data))
     )
+
+
+def ctx(thread=THREAD, source="user"):
+    """A tool Context whose request carries Codex's ``_meta``."""
+    return ctx_of(meta(thread=thread, source=source))
 
 
 def bind(db, lane, seq, *, pid=GONE, key="gone", thread=THREAD):
