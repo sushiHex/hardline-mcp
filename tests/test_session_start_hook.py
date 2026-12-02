@@ -9,14 +9,12 @@ See docs/codex-queue-wake.md, "Pinned at the first turn".
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import anyio
 import pytest
 
 from hardline_mcp import adapters, codex_queue, mailbox, server
 from test_codex_queue import OTHER, THREAD, Queue, codex, lane, meta  # noqa: F401 (fixture)
-from test_thread_names import bind, store  # noqa: F401 (fixture)
+from test_thread_names import bind, ctx_of, store  # noqa: F401 (fixture)
 
 
 @pytest.fixture
@@ -29,31 +27,21 @@ def hook_meta(thread=THREAD):
     return {"threadId": thread, "progressToken": 1}
 
 
-def hook_ctx(data):
-    return SimpleNamespace(
-        request_context=SimpleNamespace(meta=SimpleNamespace(model_dump=lambda **_: data))
-    )
-
-
 @pytest.fixture
 def unpinned(store):  # noqa: F811
-    """This server's Codex connection, which nothing has called yet."""
+    """This server's Codex connection, which nothing has called yet (conftest
+    clears ``server._codex_wake`` afterwards)."""
     w = codex_queue.CodexWake(queue=lambda thread, text: {"ok": True})
     server._codex_wake[:] = [w]
-    yield w
-    server._codex_wake[:] = []
+    return w
 
 
 # ── the evidence ────────────────────────────────────────────────────────────
 
 
-def test_the_hook_s_call_names_its_own_thread():
-    assert codex_queue.hook_thread(hook_meta(), THREAD, "resume") == (THREAD, "")
-
-
 @pytest.mark.parametrize("source", sorted(codex_queue.HOOK_SOURCES))
-def test_every_session_start_source_is_accepted(source):
-    assert codex_queue.hook_thread(hook_meta(), THREAD, source)[0] == THREAD
+def test_the_hook_s_call_names_its_own_thread_from_every_source(source):
+    assert codex_queue.hook_thread(hook_meta(), THREAD, source) == (THREAD, "")
 
 
 @pytest.mark.parametrize(
@@ -112,7 +100,7 @@ def test_the_tap_leaves_the_hook_s_call_to_the_tool():
 async def test_the_first_turn_begins_with_the_thread_s_names_held(unpinned, store):  # noqa: F811
     bind(store, "codex:a", 1)
     bind(store, "codex:b", 2)
-    got = await server.session_start(thread=THREAD, source="resume", ctx=hook_ctx(hook_meta()))
+    got = await server.session_start(thread=THREAD, source="resume", ctx=ctx_of(hook_meta()))
     assert got == "", "nothing is added to the conversation"
     assert unpinned.pinned() == THREAD
     # Before returning, not at a later poll: the turn starts after the hook.
@@ -125,7 +113,7 @@ async def test_a_hook_after_the_pin_still_claims_the_names_back(unpinned, store)
     hook ran twice: its names may still be unclaimed."""
     unpinned.observe({"_meta": meta()})
     bind(store, "codex:a", 1)
-    await server.session_start(thread=THREAD, source="resume", ctx=hook_ctx(hook_meta()))
+    await server.session_start(thread=THREAD, source="resume", ctx=ctx_of(hook_meta()))
     assert adapters.claimed_lanes() == ("a",)
 
 
@@ -136,7 +124,7 @@ async def test_a_hook_after_the_pin_still_claims_the_names_back(unpinned, store)
 )
 async def test_a_call_that_is_not_the_hook_s_pins_nothing(unpinned, store, data, thread, source):  # noqa: F811
     bind(store, "codex:a", 1)
-    assert await server.session_start(thread=thread, source=source, ctx=hook_ctx(data)) == ""
+    assert await server.session_start(thread=thread, source=source, ctx=ctx_of(data)) == ""
     assert unpinned.pinned() is None
     assert adapters.claimed_lanes() == ()
 

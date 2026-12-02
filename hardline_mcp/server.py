@@ -1384,8 +1384,8 @@ def _attribution(thread: str | None) -> str | None:
     return _codex_wake[0].attribution(thread) if _codex_wake else None
 
 
-def _request_thread(ctx: "Context | None") -> str | None:
-    """The top-level Codex thread the current request came from, if any."""
+def _request_meta(ctx: "Context | None") -> dict | None:
+    """The current request's ``_meta`` as Codex sent it, or None."""
     try:
         meta = ctx.request_context.meta if ctx is not None else None
     except Exception:  # noqa: BLE001 - outside a request: no metadata
@@ -1393,10 +1393,15 @@ def _request_thread(ctx: "Context | None") -> str | None:
     if meta is None:
         return None
     try:
-        return codex_queue.thread_of(meta.model_dump(by_alias=True))
+        return meta.model_dump(by_alias=True)
     except Exception as exc:  # noqa: BLE001 - unattributed, and said why
         channel._log(f"request metadata unreadable: {type(exc).__name__}: {exc}")
         return None
+
+
+def _request_thread(ctx: "Context | None") -> str | None:
+    """The top-level Codex thread the current request came from, if any."""
+    return codex_queue.thread_of(_request_meta(ctx))
 
 
 def _binding_for(thread: str | None, agent: str) -> tuple:
@@ -1462,7 +1467,7 @@ def _restore_pending(wait: float = 0) -> None:
     published."""
     if _pinned_thread() is None:  # a Claude wake, or nothing called yet
         return
-    if not _claim_mutex.acquire(blocking=wait > 0, timeout=wait if wait > 0 else -1):
+    if not _claim_mutex.acquire(timeout=wait):  # 0: one try, no wait
         return  # an explicit claim is running; the next eligible poll retries
     try:
         _restore_attempt()
@@ -2066,12 +2071,7 @@ async def session_start(thread: str = "", source: str = "", ctx: Context | None 
     is added to the conversation. See docs/codex-queue-wake.md, "Pinned at
     the first turn".
     """
-    try:
-        meta = ctx.request_context.meta if ctx is not None else None
-        meta = meta.model_dump(by_alias=True) if meta is not None else None
-    except Exception:  # noqa: BLE001 - outside a request: no metadata
-        meta = None
-    own, why = codex_queue.hook_thread(meta, thread, source)
+    own, why = codex_queue.hook_thread(_request_meta(ctx), thread, source)
     if own is None or not _codex_wake:
         channel._log(f"session_start ignored: {why or 'no Codex connection'}")
         return ""
