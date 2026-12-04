@@ -464,6 +464,15 @@ ignore user configuration and rules. A successful preflight reports
 `subscription_configured: true`; `subscription_verified` stays null because
 the adapter has no runtime billing proof.
 
+The copy is one-way, here and under `context="clean"`. If Codex refreshes its
+token during such a call, the new token is written to the temporary home and
+discarded with it; the user's `auth.json` is never written. Should the
+provider rotate refresh tokens (reported in openai/codex#9634, not measured
+here), the user's copy could then be stale until the next interactive Codex
+run or `codex login`. Writing the refreshed file back was considered and left
+out: it would have several concurrent calls replacing a credential file that
+Codex itself also writes.
+
 Claude advisory calls remove Anthropic API-key/base-URL and
 Bedrock/Vertex/Foundry overrides. After execution they require runtime telemetry
 showing first-party account authentication (`apiKeySource: none`) without
