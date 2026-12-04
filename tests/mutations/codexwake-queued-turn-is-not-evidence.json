@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/codex_queue.py",
-  "before": "                    f\"this connection, pinned to {self.address}\"\n                )\n",
-  "after": "                    f\"this connection, pinned to {self.address}\"\n                )\n            if thread == self.address and turn.get(\"turn_trigger\") == \"queue\":\n                self.outstanding = None\n",
+  "before": "            if thread == self.address:\n                self.turn = ",
+  "after": "            if thread == self.address and turn.get(\"turn_trigger\") == \"queue\":\n                self.outstanding = None\n            if thread == self.address:\n                self.turn = ",
   "tests": [
     "tests/test_codex_queue.py::test_only_the_receipt_releases_a_notice_not_a_queued_turn"
   ]

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        await _in_thread(_restore_pending, _HOOK_RESTORE_WAIT_S)\n",
+  "after": "        pass\n",
+  "tests": [
+    "tests/test_session_start_hook.py::test_the_first_turn_begins_with_the_thread_s_names_held"
+  ]
+}

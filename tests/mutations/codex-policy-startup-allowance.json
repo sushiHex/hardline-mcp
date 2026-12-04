@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "        timeout_s=_CODEX_POLICY_STARTUP_TIMEOUT_S,\n",
+  "after": "        timeout_s=_CODEX_ISOLATION_TIMEOUT_S,\n",
+  "tests": [
+    "tests/test_adapters.py::test_policy_probe_allows_cold_sandbox_startup"
+  ]
+}

@@ -82,6 +82,67 @@ wake's fulfil at once (`_last_fulfil` reset), and a conflict stops restoration
 as it stops notices. See "A Codex thread's names" in
 [session-continuity.md](session-continuity.md).
 
+### Pinned at the first turn: the SessionStart hook
+
+A pin from a tool call waits for the model to call hardline. A session that
+never does - a resumed tab whose model has no reason to - is never armed, and
+its names never come back. Every Reloaded relaunch of an embedded
+(`--no-daemon`) Codex tab starts such a server. A Codex `SessionStart` hook
+closes the gap:
+
+```toml
+# ~/.codex/config.toml
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "mcp_tool"
+server = "hardline"            # the name hardline is registered under
+tool = "session_start"
+input = { thread = "${session_id}", source = "${source}" }
+timeout = 10
+```
+
+Codex skips a hook nobody has reviewed: trust it once in Codex's hook review.
+
+**When it runs.** At the start of a session's first turn, before the model is
+asked anything (`run_pending_session_start_hooks` inside `run_turn`,
+`core/src/session/turn.rs:412`, rust-v0.172.0), not while the session sits
+idle. An `mcp_tool` hook calls the tool through the session's own MCP
+connection, starting hardline first if Codex started it lazily. Codex waits
+for the hook, so `session_start` pins the wake and claims the thread's names
+back (`_restore_pending`, waiting up to 5 s for an attempt already running)
+before the turn goes on: the turn begins with them held. That is one attempt
+of eight bindings, best effort: a claim holding the lock longer, or a first
+page of names that cannot be restored, leaves the rest to the wake's poll, as
+before. A hook on a thread already pinned (the model called first, or the
+hook ran twice) restores too. A hook whose `${session_id}` and `threadId`
+differ is declined and logged; they were equal in every case measured.
+
+**Why the call can be trusted.** Measured 2026-12-01 (codex-cli 0.172.0, a
+probe server): the hook's call carried `_meta: {threadId, progressToken}` and
+no `x-codex-turn-metadata`, with the template's `${session_id}` and
+`${source}` expanded. `core/src/hook_mcp_executor.rs` inserts only
+`threadId`; every call a model makes carries turn metadata and a `callId`
+(`core/src/mcp_tool_call.rs:1467-1501`). `hook_thread` accepts a
+`session_start` call only with neither, a UUID `threadId`,
+the same thread in its arguments, and a `SessionStart` source (`startup`,
+`resume`, `clear`, `fork`). `SessionStart` fires only for a session's own
+thread: spawned subagents get `SubagentStart`, other subagents no start hook
+(`core/src/hook_runtime.rs:137-157`). Which event calls the tool is the
+user's hook configuration, trusted as the rest of it is.
+
+**What it pins.** Exactly what a first top-level call pins (`CodexWake._pin`).
+A hook naming another thread on a connection already pinned stops the wake,
+as a second top-level call does. `channel.tap`'s `observe` leaves the hook's
+call to the tool, so it does not mark the server unpinned. The tool returns
+nothing, so nothing is added to the conversation.
+
+**What it does not do.** A resumed session that is never prompted has no first
+turn, so it is still not pinned; its names wait for that turn. Waking it for
+mail from a sender (queueing a turn on its thread) was considered and
+rejected as a default: it gives any sender the authority to start a user turn
+on whatever host next serves the thread. The design record is in
+`research/codex-session-start/`.
+
 ### The notice: constant text and a nonce
 
 A queued message carries the user's authority and renders as typed input, so
