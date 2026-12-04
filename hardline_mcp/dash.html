@@ -10,23 +10,16 @@
   --surface: #fcfcfb; --card: #f4f3f0; --line: #e1dfda;
   --ink: #0b0b0b; --ink-2: #52514e; --ink-3: #76746f;
   --claude: #2a78d6; --codex: #eb6834; --hermes: #1baf7a; --other: #76746f;
-  --bar: #8a8882; --warn: #a15c00; --bad: #c0302f; --good: #1a7f4b; --softpct: 52%;
+  --warn: #a15c00; --bad: #c0302f; --good: #1a7f4b; --softpct: 52%;
 }
 @media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) {
+  :root {
     color-scheme: dark;
     --surface: #1a1a19; --card: #232321; --line: #353533;
     --ink: #f0efec; --ink-2: #c3c2b7; --ink-3: #98968d;
     --claude: #3987e5; --codex: #d95926; --hermes: #199e70; --other: #98968d;
-    --bar: #8a8882; --warn: #e0a030; --bad: #e66767; --good: #4cbf85; --softpct: 80%;
+    --warn: #e0a030; --bad: #e66767; --good: #4cbf85; --softpct: 80%;
   }
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --surface: #1a1a19; --card: #232321; --line: #353533;
-  --ink: #f0efec; --ink-2: #c3c2b7; --ink-3: #98968d;
-  --claude: #3987e5; --codex: #d95926; --hermes: #199e70; --other: #98968d;
-  --bar: #8a8882; --warn: #e0a030; --bad: #e66767; --good: #4cbf85; --softpct: 80%;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--surface); color: var(--ink);
@@ -49,12 +42,11 @@ header.top { display: flex; align-items: center; gap: 26px; flex: none; }
 #traffic { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #traffic svg.chart { flex: none; height: auto; }
 #board { flex: 0 1 auto; min-height: 0; }
-#board svg.chart { height: auto; }
 .fold { margin-top: 8px; }
 @media (max-width: 960px), (max-height: 540px) {
   html, body { height: auto; } body { overflow: auto; }
   main { height: auto; } .layout { display: block; } .col { display: block; } .panel { margin-bottom: 22px; }
-  .panel.lines, .panel.scrolls { max-height: none; } #board svg.chart { height: auto; }
+  .panel.lines, .panel.scrolls { max-height: none; }
 }
 h1 { font-size: 18px; margin: 0; font-weight: 600; letter-spacing: .02em; }
 #status { margin-left: auto; color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 6px; }
@@ -76,7 +68,7 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; flex: none; display: fl
 h2 .ic { color: var(--ink-3); }
 h2 .ttl { white-space: nowrap; }
 h2 .meta { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; margin-left: auto; font-weight: 400; font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 4px 12px; }
-.group { margin: 10px 0 2px; color: var(--ink-3); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+.group { margin: 10px 0 2px; color: var(--ink-3); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; display: flex; align-items: center; gap: 8px; }
 .list { columns: 2 220px; column-gap: 28px; }
 .item { display: flex; align-items: center; gap: 8px; padding: 2px 0; break-inside: avoid; }
 .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -84,14 +76,9 @@ h2 .meta { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; margin-left
 .item .n.old { color: var(--warn); font-weight: 600; }
 .item .n .gap { margin-left: 6px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--other); }
-.dot.claude { background: var(--claude); } .dot.codex { background: var(--codex); } .dot.hermes { background: var(--hermes); }
-.dot.unknown { background: none; box-shadow: inset 0 0 0 2px var(--ink-3); }
-.dot.ring { box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 45%, transparent); animation: glow 1.8s ease-in-out infinite; }
-.dot.dark { background: none; box-shadow: inset 0 0 0 2px var(--line); }
-.dot.dark.ring { box-shadow: inset 0 0 0 2px var(--warn), 0 0 0 3px color-mix(in srgb, var(--warn) 35%, transparent); }
 @keyframes glow { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--warn) 10%, transparent); } }
 @keyframes pulse { 50% { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .dot.ring, #status .pulse, .fill.live { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #status .pulse, .fill.live { animation: none; } }
 details summary { cursor: pointer; color: var(--ink-2); display: flex; align-items: center; gap: 8px; list-style: none; }
 details summary::-webkit-details-marker { display: none; }
 details summary small { color: var(--ink-3); }
@@ -105,19 +92,16 @@ svg.chart text { fill: var(--ink-3); font-size: 11px; }
 .board .flow { fill: none; stroke: var(--surface); stroke-opacity: .8; stroke-linecap: round; stroke-dasharray: 9 200; stroke-dashoffset: 9; animation: flow 2.6s ease-in-out infinite; }
 @keyframes flow { to { stroke-dashoffset: -100; } }
 .board text.cnt { fill: var(--ink-2); font-size: 14px; font-variant-numeric: tabular-nums; }
-.board .swatch.hot, .dot.hot { animation: pulse 1.4s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .board .flow, .board .swatch.hot, .dot.hot { animation: none; } }
-.board .plug { fill: var(--ink-3); }
+.board .swatch.hot { animation: pulse 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .board .flow, .board .swatch.hot { animation: none; } }
 .board text.lbl { fill: var(--ink); font-size: 19px; cursor: default; }
 .board text.lbl.temp { font-style: italic; fill: var(--ink-2); }
 .board .swatch { stroke: none; }
 .key { display: inline-flex; align-items: center; gap: 6px; }
-.key .dot { width: 9px; height: 9px; }
 .avgkey { display: inline-block; width: 16px; border-top: 2px solid var(--ink-2); opacity: .7; }
 .tick { display: inline-block; width: 10px; height: 3px; border-radius: 2px; background: var(--warn); }
 .readout { display: flex; align-items: center; gap: 14px; min-height: 22px; font-size: 12.5px; color: var(--ink-2); flex: none; }
 .readout .hint { color: var(--ink-3); } .readout .warnnote { color: var(--warn); font-weight: 600; }
-.key .dot.other { background: var(--other); }
 .key .mini { width: 38px; height: 14px; }
 .flowdemo { animation: flow 2.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .flowdemo { animation: none; } }
@@ -134,10 +118,8 @@ svg.chart text { fill: var(--ink-3); font-size: 11px; }
 .tag { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-left: 7px; vertical-align: middle; flex: none; }
 .who { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .who .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.who .dot { width: 8px; height: 8px; }
 .mark { --c: var(--other); width: 16px; height: 16px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none;
-  border: 2px solid var(--c); background: var(--c); color: var(--surface); }
-.mark { border-width: 1.5px; }
+  border: 1.5px solid var(--c); background: var(--c); color: var(--surface); }
 .mark .ic { width: 9px; height: 9px; stroke-width: 3; }
 .mark.claude { --c: var(--claude); } .mark.codex { --c: var(--codex); } .mark.hermes { --c: var(--hermes); }
 .mark.temp { background: var(--surface); color: var(--c); border-style: dashed; }
@@ -149,7 +131,6 @@ svg.chart text { fill: var(--ink-3); font-size: 11px; }
 @media (prefers-reduced-motion: reduce) { .mark.ring, .mark.hot { animation: none; } }
 .meter { display: inline-flex; height: 6px; border-radius: 3px; overflow: hidden; flex: none; }
 .meter .o { background: var(--c); } .meter .i { background: var(--c); opacity: .35; }
-.group { display: flex; align-items: center; gap: 8px; }
 .play { margin-bottom: 16px; }
 .play-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .play-head .ic { color: var(--ink-3); }
@@ -161,8 +142,6 @@ svg.chart text { fill: var(--ink-3); font-size: 11px; }
 .pgrid .cell.completed { color: var(--good); } .pgrid .cell.failed, .pgrid .cell.lost { color: var(--bad); }
 .pgrid .cell.running { color: var(--ink); animation: pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .pgrid .cell.running { animation: none; } }
-.dot.temp { background: none; box-sizing: border-box; border: 2px dashed var(--other); box-shadow: none; }
-.dot.temp.claude { border-color: var(--claude); } .dot.temp.codex { border-color: var(--codex); } .dot.temp.hermes { border-color: var(--hermes); }
 .t.temp, .what.temp { font-style: italic; color: var(--ink-2); }
 .what { display: flex; align-items: center; gap: 8px; }
 .call > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -215,7 +194,7 @@ body.offline .layout { opacity: .45; filter: grayscale(.6); transition: opacity 
         <div id="live"></div>
       </section>
       <section id="play-section" class="panel scrolls" hidden><h2 id="h-play"></h2><div id="play"></div></section>
-      <section class="panel scrolls jobs"><h2 id="h-jobs"></h2><div id="jobs"></div></section>
+      <section class="panel scrolls"><h2 id="h-jobs"></h2><div id="jobs"></div></section>
       <section class="panel grow"><h2 id="h-recent"></h2><div id="recent" class="scroll"></div></section>
     </div>
   </div>
@@ -240,6 +219,12 @@ const el = (tag, cls, text) => {
   if (text !== undefined) n.textContent = text;
   return n;
 };
+const mk = (tag, attrs, text) => {
+  const n = document.createElementNS(SVG, tag);
+  for (const [a, v] of Object.entries(attrs)) n.setAttribute(a, v);
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
 
 // One small icon set, drawn with the text colour so each one follows its context.
 const ICONS = {
@@ -247,7 +232,6 @@ const ICONS = {
   bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
   bellOff: '<path d="M6 9a6 6 0 0 1 9-5.2M18 9c0 6 2 7 2 7H8"/><path d="M10 19a2 2 0 0 0 4 0"/><path d="M4 4l16 16"/>',
   moon: '<path d="M20 14a8 8 0 1 1-10-10 6.5 6.5 0 0 0 10 10z"/>',
-  hourglass: '<path d="M7 3h10M7 21h10M8 3v3l4 4 4-4V3M8 21v-3l4-4 4 4v3"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   cross: '<path d="M6 6l12 12M18 6L6 18"/>',
   alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',
@@ -258,7 +242,6 @@ const ICONS = {
   board: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.6" class="solid"/><circle cx="16" cy="12" r="1.6" class="solid"/><circle cx="10" cy="17" r="1.6" class="solid"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" class="solid"/>',
   queue: '<path d="M5 8h14M5 12h14M5 16h9"/>',
-  bolt: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
   claude: '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/>',
   codex: '<path d="M5 7l5 5-5 5M12.5 18H20"/>',
   hermes: '<path d="M4 14l16-9-5 14-3-6z"/>',
@@ -292,6 +275,8 @@ let twins = new Set(), temps = new Set(), stats = new Map(), maxCalls = 1;
 const isTemp = (n) => temps.has(n) || (!n.includes(":") && known(n) !== "");
 const isHot = (n) => (stats.get(n)?.last ?? Infinity) <= 300; // a call in the last five minutes
 const AGENT_VAR = { claude: "var(--claude)", codex: "var(--codex)", hermes: "var(--hermes)" };
+const colourOf = (n) => AGENT_VAR[agentOf(n)] || "var(--other)"; // a session name or a bare agent
+const ageOf = (l) => l.last_s ?? 3600; // seconds since a pair's latest call
 
 // The agent's own mark: which tool this session is, with the state drawn as a ring around it:
 // dashed = started on demand, glowing = calls waiting, pulsing = a call in the last five minutes,
@@ -318,7 +303,7 @@ function meter(name) {
   const total = s.out + s.in;
   const m = el("span", "meter");
   m.title = `${plural(s.out, "call")} placed, ${plural(s.in, "call")} taken`;
-  m.style.setProperty("--c", AGENT_VAR[known(agentOf(name))] || "var(--other)");
+  m.style.setProperty("--c", colourOf(name));
   const w = 8 + 44 * Math.sqrt(total / maxCalls);
   const o = el("span", "o"), i = el("span", "i");
   o.style.width = (w * s.out / total) + "px";
@@ -331,7 +316,7 @@ function indexNames(d) {
   stats = new Map();
   const st = (n) => stats.get(n) || stats.set(n, { out: 0, in: 0, last: Infinity }).get(n);
   for (const l of d.links || []) {
-    const a = st(l.from), b = st(l.to), t = l.last_s ?? 3600;
+    const a = st(l.from), b = st(l.to), t = ageOf(l);
     a.out += l.n; b.in += l.n;
     a.last = Math.min(a.last, t); b.last = Math.min(b.last, t);
   }
@@ -362,12 +347,7 @@ const tagEl = (n) => {
 function who(n) {
   const w = el("span", "who");
   const temp = isTemp(n);
-  w.dataset.name = n;
-  if (pinned === n) w.classList.add("pinned");
-  w.addEventListener("mouseenter", () => boardFocus(focusFor(n)));
-  w.addEventListener("mouseleave", refocus);
-  w.addEventListener("click", () => pin(n));
-  reachable(w, () => boardFocus(focusFor(n)), () => pin(n));
+  reachable(w, n);
   w.title = temp ? n + " (reviewer started on demand)" : n;
   const txt = el("span", "t" + (temp ? " temp" : ""), nameText(n));
   txt.style.color = tint(n);
@@ -418,16 +398,11 @@ function summary(d) {
   if (stranded) box.append(chip("bellOff", stranded, "unanswered", `${plural(stranded, "call")} ringing on ${plural(dead.length, "line")} nobody holds`, "warn"));
 }
 
-function item(l, label) {
+function item(l) {
   const row = el("div", "item");
-  row.dataset.name = l.lane;
-  if (pinned === l.lane) row.classList.add("pinned");
-  row.addEventListener("mouseenter", () => boardFocus(focusFor(l.lane))); // point at it on the board
-  row.addEventListener("mouseleave", refocus);
-  row.addEventListener("click", () => pin(l.lane));
-  reachable(row, () => boardFocus(focusFor(l.lane)), () => pin(l.lane)); // the same by keyboard
+  reachable(row, l.lane);
   row.append(mark(l.lane, { ring: !!l.unread, dark: !isLive(l), unknown: l.liveness === "unknown" }));
-  const name = el("span", "name", label);
+  const name = el("span", "name", l.lane.includes(":") ? nameText(l.lane) : l.lane + " (shared)");
   name.title = l.lane;
   name.style.color = tint(l.lane);
   const tag = tagEl(l.lane);
@@ -447,8 +422,7 @@ function item(l, label) {
     n.title = plural(l.unread, "call") + " waiting, oldest " + dur(l.oldest_s);
     n.append(icon("bell"), String(l.unread));
     if (old) {
-      const gap = el("span", "n old");
-      gap.classList.add("gap");
+      const gap = el("span", "n old gap");
       gap.append(icon("clock"), dur(l.oldest_s));
       n.append(gap);
     }
@@ -468,9 +442,7 @@ function live(d) {
     head.append(mark(a, { hot: false }), a);
     box.append(head);
     const list = el("div", "list");
-    for (const l of lanes.filter((x) => agentOf(x.agent) === a)) {
-      list.append(item(l, l.lane.includes(":") ? nameText(l.lane) : l.lane + " (shared)"));
-    }
+    for (const l of lanes.filter((x) => agentOf(x.agent) === a)) list.append(item(l));
     box.append(list);
   }
 }
@@ -490,7 +462,7 @@ function fold(sectionId, boxId, ic, count, tip, lanes, cls) {
   if (cls) sum.style.color = "var(--warn)";
   det.append(sum);
   const list = el("div", "list");
-  for (const l of lanes) list.append(item(l, l.lane.includes(":") ? nameText(l.lane) : l.lane + " (shared)"));
+  for (const l of lanes) list.append(item(l));
   det.append(list);
   box.append(det);
 }
@@ -552,14 +524,17 @@ function pin(name) {
   refocus();
 }
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && pinned) pin(pinned); });
-// Make a clickable name reachable without a mouse: Tab to it to preview it on the board, Enter or
-// Space to pin it.
-function reachable(node, preview, choose) {
+// A clickable name: hover it, or Tab to it, to preview it on the board; click, Enter or Space pins it.
+function reachable(node, name) {
+  const preview = () => boardFocus(focusFor(name));
+  node.dataset.name = name;
+  if (pinned === name) node.classList.add("pinned");
   node.tabIndex = 0;
   node.setAttribute("role", "button");
-  node.addEventListener("focus", preview);
-  node.addEventListener("blur", refocus);
-  node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } });
+  for (const on of ["mouseenter", "focus"]) node.addEventListener(on, preview); // point at it on the board
+  for (const off of ["mouseleave", "blur"]) node.addEventListener(off, refocus);
+  node.addEventListener("click", () => pin(name));
+  node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pin(name); } });
 }
 function pinChip() {
   const c = el("span", "key pinchip");
@@ -595,19 +570,18 @@ function layout(links) {
   return rows;
 }
 
-// The board: who has been talking to whom this hour. One strand per direction of a conversation, each
-// with its own arrowhead, so a two-way conversation reads as two-way and a one-way call as one-way.
+// The board: who has been talking to whom in the chosen span, one line per pair of sessions.
 function board(d) {
   const links = d.links || [];
-  heading("h-board", "board", "Who talks to whom", ...(pinned ? [pinChip()] : []), ...(links.length ? cordKey(links) : []));
   const box = $("board");
   // Redraw only when something drawn changes. A pair's age ticks every second, but only its tier is drawn.
-  const tier = (l) => ((l.last_s ?? 3600) <= 300 ? 0 : (l.last_s ?? 3600) <= 1800 ? 1 : 2);
+  const tier = (l) => (ageOf(l) <= 300 ? 0 : ageOf(l) <= 1800 ? 1 : 2);
   const col = box.closest(".col"); // the board hugs its rows; the column's height is what it may use
   // Sorted: pairs with equal counts come back from the store in no fixed order.
   const key = JSON.stringify(links.map((l) => [l.from, l.to, l.n, l.unread, tier(l)]).sort()) + box.clientWidth + "x" + col.clientHeight + pinned;
   if (key === boardKey) return; // unchanged: leave it, so a hover is not wiped every 2s
   boardKey = key;
+  heading("h-board", "board", "Who talks to whom", ...(pinned ? [pinChip()] : []), ...(links.length ? cordKey(links) : []));
   box.replaceChildren();
   if (!links.length) return box.append(el("div", "empty", `No calls in ${last()}.`));
   const rows = layout(links);
@@ -631,33 +605,21 @@ function board(d) {
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", `${links.length} directed conversations in ${last()}`);
-  const mk = (tag, attrs, text) => {
-    const n = document.createElementNS(SVG, tag);
-    for (const [a, v] of Object.entries(attrs)) n.setAttribute(a, v);
-    if (text !== undefined) n.textContent = text;
-    return n;
-  };
   const cables = [];
   const focus = (pred) => cables.forEach((c) => c.el.classList.toggle("dim", pred ? !c.links.some(pred) : false));
   boardFocus = focus; // the lists beside the board can point at a name too
-  // Per session: calls placed, calls taken, and how many of those taken are still unanswered.
-  const placed = new Map(), taken = new Map(), waiting = new Map();
-  for (const l of links) {
-    placed.set(l.from, (placed.get(l.from) || 0) + l.n);
-    taken.set(l.to, (taken.get(l.to) || 0) + l.n);
-    waiting.set(l.to, (waiting.get(l.to) || 0) + (l.unread || 0));
-  }
-  const total = (n) => (placed.get(n) || 0) + (taken.get(n) || 0);
-  const peak = Math.max(...[...rowOf.keys()].map(total));
-  const bar = (v) => 6 + 56 * Math.sqrt(v / peak);
+  // Per session: how many of the calls it took are still unanswered (placed and taken are in `stats`).
+  const waiting = new Map();
+  for (const l of links) waiting.set(l.to, (waiting.get(l.to) || 0) + (l.unread || 0));
+  const bar = (v) => 6 + 56 * Math.sqrt(v / maxCalls);
   rows.forEach((_, i) => {
     if (i % 2 === 0) svg.append(mk("rect", { x: 0, y: TOP + i * ROW + 2, width: W, height: ROW - 4, rx: 8, fill: "var(--card)", opacity: 0.6 }));
   });
   // The outer bar per session: placed (solid) then taken (faint), the unanswered part of it amber.
   for (const n of rowOf.keys()) {
-    const y = yOf(n), right = sideOf.get(n) === 1, p = placed.get(n) || 0, t = taken.get(n) || 0;
+    const y = yOf(n), right = sideOf.get(n) === 1, p = stats.get(n).out, t = stats.get(n).in;
     const w = bar(p + t), wp = w * p / (p + t), wt = w - wp, wu = t ? wt * Math.min(waiting.get(n) || 0, t) / t : 0;
-    const colour = AGENT_VAR[agentOf(n)] || "var(--other)", x0 = right ? W - 8 : 8;
+    const colour = colourOf(n), x0 = right ? W - 8 : 8;
     const seg = (from, len, fill, opacity) => len > 0 && svg.append(mk("rect", {
       x: right ? x0 - from - len : x0 + from, y: y - 4 * k, width: len, height: 8 * k, rx: 4 * k, fill, opacity,
     }));
@@ -668,7 +630,7 @@ function board(d) {
     num.style.fontSize = 14 * kf + "px";
     svg.append(num);
   }
-  // One group per pair of sessions, with a strand for each direction that has traffic.
+  // The links of each pair of sessions, whichever way they went.
   const pairs = new Map();
   for (const l of links) {
     if (l.from === l.to) continue;
@@ -682,7 +644,7 @@ function board(d) {
   //  - thickness is the total number of calls;
   //  - colour runs from one agent's to the other's and turns where the balance of who placed them lies,
   //    so a line that is mostly one colour is mostly that agent talking;
-  //  - an amber head means calls to that end are still unanswered;
+  //  - a break before a head, ticked on each side, means calls to that end are still unanswered;
   //  - a highlight travels the way of the latest call, if it was in the last five minutes;
   //  - it fades as the last call gets old, and is dashed when an on-demand reviewer is in it.
   const defs = mk("defs", {});
@@ -695,7 +657,7 @@ function board(d) {
     if (sideOf.get(a) > sideOf.get(b) || (sideOf.get(a) === sideOf.get(b) && a > b)) [a, b] = [b, a];
     const fwd = group.find((l) => l.from === a), back = group.find((l) => l.from === b);
     const nF = fwd ? fwd.n : 0, nB = back ? back.n : 0, total = nF + nB, w = thick(total);
-    const colA = AGENT_VAR[agentOf(a)] || "var(--other)", colB = AGENT_VAR[agentOf(b)] || "var(--other)";
+    const colA = colourOf(a), colB = colourOf(b);
     const xa = xOf(a), ya = yOf(a), xb = xOf(b), yb = yOf(b);
     const across = sideOf.get(a) !== sideOf.get(b), into = sideOf.get(a) === 0 ? 1 : -1;
     const route = (x1, y1, x2, y2) => {
@@ -717,11 +679,11 @@ function board(d) {
         if (t >= hi) return colB;
         return `color-mix(in srgb, ${colB} ${Math.round((100 * (t - lo)) / (hi - lo))}%, ${colA})`;
       };
-    } else if (fwd && back) stroke = colA;
-    const latest = group.reduce((m, l) => ((l.last_s ?? 3600) < (m.last_s ?? 3600) ? l : m));
-    const age = latest.last_s ?? 3600;
+    }
+    const latest = group.reduce((m, l) => (ageOf(l) < ageOf(m) ? l : m));
+    const age = ageOf(latest);
     const g = mk("g", { class: "cable" });
-    g.style.setProperty("--o", age <= 300 ? 0.95 : age <= 1800 ? 0.6 : 0.35);
+    g.style.setProperty("--o", [0.95, 0.6, 0.35][tier(latest)]);
     g.append(mk("title", {}, group.map((l) => `${l.from} to ${l.to}: ${plural(l.n, "call")}` + (l.unread ? `, ${l.unread} not answered` : "")).join("\n") + `\nlast ${dur(age)} ago`));
     // A head at the end that received the calls: sized by its own volume, never smaller than the line,
     // and the line stops inside it, so the head covers the line's end.
@@ -767,10 +729,10 @@ function board(d) {
     svg.append(g);
     cables.push({ el: g, links: group });
   }
-  // The sessions themselves: a plug, the agent's badge, and the name.
+  // The sessions themselves: the agent's badge and the name.
   for (const name of rowOf.keys()) {
     const y = yOf(name), x = xOf(name), right = sideOf.get(name) === 1;
-    const colour = AGENT_VAR[agentOf(name)] || "var(--other)", temp = isTemp(name);
+    const colour = colourOf(name), temp = isTemp(name);
     const off = 21 * k, br = 8.5 * k, cx = right ? x + off : x - off;
     // A solid badge in the agent's colour with its glyph in white; an on-demand reviewer is the same
     // glyph in a dashed outline instead, so the two are never confused.
@@ -820,18 +782,18 @@ function traffic(d) {
   const lost = pend.reduce((a, b) => a + b, 0);
   const legend = STACK.filter((a) => by[a]).map((a) => {
     const s = el("span", "key"), sw = el("span", "dot");
-    sw.style.background = soft(AGENT_VAR[a] || "var(--other)");
+    sw.style.background = soft(colourOf(a));
     s.append(sw, a);
     return s;
   });
   const avg = el("span", "key"); avg.append(el("span", "avgkey"), "5-min average");
   const miss = el("span", "key"); miss.append(el("span", "tick"), "unanswered");
   const slot = d.bucket_s === 60 ? "minute" : spanText(d.bucket_s);
+  const key = JSON.stringify([d.traffic, by, pend]) + H;
+  if (key === trafficKey) return; // unchanged: keep the chart, and a hover on it
+  trafficKey = key;
   heading("h-volume", "bars", "Call volume", el("span", "", total ? `${total} in ${last()}, busiest ${slot} ${max}` : `none in ${last()}`),
     ...legend, ...(total ? [avg] : []), ...(lost ? [miss] : []));
-  const key = JSON.stringify([d.traffic, by, pend]) + H;
-  if (key === trafficKey && box.firstChild) return; // unchanged: keep the chart, and a hover on it
-  trafficKey = key;
   box.replaceChildren();
   if (!total) return;
   const readout = el("div", "readout");
@@ -842,12 +804,6 @@ function traffic(d) {
   svg.setAttribute("viewBox", `0 0 ${W} ${H + pad}`);
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", `Calls per ${slot} over ${last()}, busiest ${slot} ${max}`);
-  const mk = (tag, attrs, text) => {
-    const e = document.createElementNS(SVG, tag);
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-    if (text !== undefined) e.textContent = text;
-    return e;
-  };
   const yv = (v) => H - (v / max) * (H - 6);
   const xo = (i) => gutter + i * bw;
   const bands = d.traffic.map((_, i) => {
@@ -867,7 +823,7 @@ function traffic(d) {
     for (const a of STACK.filter((s) => by[s] && by[s][i])) {
       const h = (by[a][i] / max) * (H - 6);
       top -= h;
-      svg.append(mk("rect", { x, y: top, width: w, height: Math.max(h - 1.5, 2), rx: 2.5, fill: soft(AGENT_VAR[a] || "var(--other)") }));
+      svg.append(mk("rect", { x, y: top, width: w, height: Math.max(h - 1.5, 2), rx: 2.5, fill: soft(colourOf(a)) }));
     }
   });
   pend.forEach((p, i) => { if (p) svg.append(mk("rect", { x: xo(i) + 1.5, y: H + 4, width: Math.max(bw - 3, 3), height: 3, rx: 1.5, fill: "var(--warn)" })); });
@@ -884,7 +840,7 @@ function traffic(d) {
       readout.replaceChildren(el("b", "", when), ` · ${plural(v, "call")}`);
       for (const a of STACK.filter((s) => by[s] && by[s][i])) {
         const s = el("span", "key"), sw = el("span", "dot");
-        sw.style.background = soft(AGENT_VAR[a] || "var(--other)");
+        sw.style.background = soft(colourOf(a));
         s.append(sw, `${a} ${by[a][i]}`);
         readout.append(s);
       }
@@ -1048,9 +1004,18 @@ async function tick() {
     text.textContent = lastOk ? "offline " + dur(Math.round((Date.now() - lastOk) / 1000)) : "cannot reach";
   }
 }
-tick();
-setInterval(tick, 2000);
-window.addEventListener("resize", () => { if (lastData) { board(lastData); traffic(lastData); } }); // the drawings fit their panels
+// One read at a time, and none while nobody is looking.
+async function poll() {
+  if (!document.hidden) await tick();
+  setTimeout(poll, 2000);
+}
+poll();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+let fitting = 0; // the drawings fit their panels: once per frame, however many resize events arrive
+window.addEventListener("resize", () => {
+  cancelAnimationFrame(fitting);
+  fitting = requestAnimationFrame(() => { if (lastData) { board(lastData); traffic(lastData); } });
+});
 </script>
 </body>
 </html>

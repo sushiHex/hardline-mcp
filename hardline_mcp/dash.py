@@ -19,6 +19,7 @@ Usage: hardline-mcp dash [--db PATH] [--port N]
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sqlite3
@@ -33,7 +34,7 @@ from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from .jobs import ACTIVE_STATES
-from .mailbox import _resolve_db
+from .mailbox import _iso, _resolve_db
 from .procid import ALIVE, DEAD, instance_state
 from .sessions import _state
 
@@ -41,12 +42,16 @@ HOST = "127.0.0.1"
 REFRESH = 2.0  # seconds: every tab shares one read, however many are open
 BUDGET = 3.0  # seconds a read may run before it is abandoned
 CHECK_EVERY = 10_000  # SQLite VM steps between looks at the clock
-CLIP = 80 # characters of any stored name shown; a label is the user's text, not ours
+CLIP = 80  # characters of any stored name shown; a label is the user's text, not ours
 DEFAULT_PORT = 8765
 # The spans the page can show. Everything time-bound follows the one chosen: which lines count as
 # active, the board, the chart, the jobs. The chart always has at most 60 bars.
 WINDOWS = {"15m": 900, "1h": 3600, "6h": 21600}
 DEFAULT_WINDOW = WINDOWS["1h"]
+RECENT = 15
+JOBS_SHOWN = 40
+LINKS_SHOWN = 30
+PAGE = Path(__file__).with_name("dash.html")
 
 
 def _window(query: str) -> Optional[int]:
@@ -55,10 +60,6 @@ def _window(query: str) -> Optional[int]:
     if len(choice) != 1:
         return None
     return WINDOWS.get(choice[0])
-RECENT = 15
-JOBS_SHOWN = 40
-LINKS_SHOWN = 30
-PAGE = Path(__file__).with_name("dash.html")
 
 
 PLAY = re.compile(r"^(swim-lanes|roundtable|ping-pong)-r?(\d+)-(.+)$")
@@ -167,13 +168,8 @@ def state(
     db.stat()  # a missing store is an error, never an empty page
     now = now or datetime.now(timezone.utc)
     since = now - timedelta(seconds=window_s)
-    read = _snapshot(db, since.isoformat(timespec="seconds").replace("+00:00", "Z"))
-    cache: dict = {}
-
-    def seen(pid, key):  # once per identity per refresh
-        if (pid, key) not in cache:
-            cache[pid, key] = probe(pid, key)
-        return cache[pid, key]
+    read = _snapshot(db, _iso(since))
+    seen = functools.lru_cache(maxsize=None)(probe)  # once per identity per refresh
 
     unavailable = sorted(name for name, rows in read.items() if rows is None)
     unread = {r["recipient"]: r for r in read["unread"] or []}
@@ -213,15 +209,15 @@ def state(
     for lane in sorted(held.values(), key=lambda e: e["lane"]):
         waiting = unread.get(lane["lane"])
         # Quiet for how long: since its last call, or, if it never made or took one, since it started.
-        lane["idle_s"] = _ago(last_call.get(lane["lane"]) or lane.pop("since"), now)
-        lane.pop("since", None)
+        since_start = lane.pop("since")
+        lane["idle_s"] = _ago(last_call.get(lane["lane"]) or since_start, now)
         lanes.append(
             {
                 **lane,
                 "active": bool(waiting) or lane["lane"] in busy,
                 "lane": _clip(lane["lane"]),
                 "agent": _clip(lane["agent"]),
-                "unread":waiting["n"] if waiting else 0,
+                "unread": waiting["n"] if waiting else 0,
                 "oldest_s": _ago(waiting["oldest"], now) if waiting else None,
             }
         )
@@ -272,8 +268,6 @@ def state(
         for r in read["recent"] or []
     ]
     return {
-        "now": now.isoformat(timespec="seconds"),
-        "store": db.name,
         "window_s": window_s,
         "bucket_s": bucket,
         "lanes": lanes,
