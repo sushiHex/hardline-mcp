@@ -106,6 +106,14 @@ ask_claude_async(prompt, from_agent="claude", label="<play>-<round>-<lane>", mod
 5. **You verify load-bearing claims** against source before acting, and you own
    the decision. Lanes advise.
 6. **Record rejections with reasons,** next to what you adopt.
+7. **What you add is labelled and checkable.** Your view of the
+   answer stays out of a blind brief (rule 1); a draft the play is run on
+   is its material. Where a play has you send a reading, a hypothesis
+   or new evidence after that, mark it as yours. Give evidence as the output
+   or excerpt itself (by path, or inline for a lane without tools), with
+   what produced it (the command, the query, the file) and the revision or
+   data it was taken from, and say what about it is unverified. A result a
+   lane can only take on your word comes back marked unverified, every time.
 
 ## The brief
 
@@ -120,8 +128,13 @@ as a confirmed answer: say "unverified".
 1. <scoped question>
 2. <scoped question>
 N. What have I not thought about at all?
-Answer as a list: severity (blocker / should-fix / nit), file:line, finding.
+Answer as a numbered list: severity (blocker / should-fix / nit), file:line, finding.
 ```
+
+Check the brief's setup facts before sending it: the revision, the paths,
+what changed and when. Every lane inherits an error there, and spends part
+of its answer correcting it. A premise the play is meant to test stays
+phrased as a claim.
 
 For proposals, drop the attack line and ask for the proposal and its reasons
 instead of findings. For any later round or ping-pong turn, replace the first
