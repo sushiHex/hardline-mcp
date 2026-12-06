@@ -38,10 +38,10 @@ resolution and decide.
    - name anything every lane missed, numbered by lane and round (A-R2-1)
      so it cannot be taken for a round-1 finding.
 5. Revise the resolution, checking what you can as in step 2. After the
-   first answer round, run another only if both hold: the last answers changed a finding's
-   disposition or the reason for it, and you can name the open question the
-   lanes are needed for. A dispute you can check against source is yours to
-   check. Stop at the round limit (round 1 counts).
+   first answer round, run another only if both hold: the last answers
+   changed a finding's disposition or the reason for it, and you can name
+   an open question that needs the lanes, not a check you can make
+   yourself. Stop at the round limit (round 1 counts).
 6. **Decide.** Report how it stopped, and every finding still open or
    unverified.
 

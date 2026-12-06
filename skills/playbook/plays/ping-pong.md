@@ -14,8 +14,8 @@ around the group in a fixed order.
    it, as in step 3.
 3. **Each turn** goes to one lane, and the next waits for it. It carries the
    artifact as it now stands and the previous turn's challenges in full, and
-   names every earlier version and reply of this play in turn order (by
-   path, or inline for a lane without tools), so a fresh session can see
+   names every earlier version and reply of this play in turn order (rule
+   4), so a fresh session can see
    what was already argued. The brief asks the lane to:
    - challenge something, with a reason, or state plainly that nothing is
      left to challenge. A point an earlier turn changed is reopened only
