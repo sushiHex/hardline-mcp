@@ -52,9 +52,8 @@ When the task asks for competing proposals (a design, a name), not a review
 4. **Judges are blind to each other,** as lanes are. Until every judge has
    finished, one judge's answer goes into no other judge's prompt and no
    file another can read, retries included.
-5. **Pick one or merge the best parts; the judges advise.** Where they
-   agree, still verify what the choice rests on. Where they disagree,
-   settle it against source and record what stays open. The play ends
-   here. A merge is new work no lane has seen: report it as yours and
+5. **Pick one or merge the best parts; the judges advise.** Treat their
+   agreements and disagreements as step 3 of "Run it" treats findings, and
+   record what stays open. The play ends here. A merge is new work no lane has seen: report it as yours and
    unreviewed. Having it reviewed (ping-pong the merged draft) or arguing
    out a dispute (roundtable) is a separate play with its own round limit.

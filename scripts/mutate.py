@@ -185,7 +185,7 @@ def _mutate(root: Path, case: dict, expected: set) -> None:
     # test the mutation does not touch, however many others fail.
     passing = [
         s for s in case["tests"]
-        if not any(mutated.get(key) for key in mutated if _selects(s, key))
+        if not any(items for key, items in mutated.items() if _selects(s, key))
     ]
     if (
         code != 1
