@@ -94,7 +94,9 @@ ask_claude_async(prompt, from_agent="claude", label="<play>-<round>-<lane>", mod
 
 1. **Each lane's first contribution is its own.** Swim-lanes and roundtable
    open blind: no lane sees another's output, or your view, until it has given
-   its own. Ping-pong is sequential, so only its first turn is blind.
+   its own. Ping-pong is sequential, so only its first turn is blind. A
+   judge's material is the proposals it judges; it sees no other judgement
+   until it has given its own.
 2. **Agreement is not validation.** Lanes reading the same workdir share its
    errors; two lanes agreeing on an unverified premise is one claim.
 3. **Every play has a round limit,** set before it starts: default 3, where a
