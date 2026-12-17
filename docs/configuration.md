@@ -109,8 +109,9 @@ hardline-spawned Codex can read:
 - gh's configuration, where its token may live: `GH_CONFIG_DIR`,
   `$XDG_CONFIG_HOME/gh`, `%APPDATA%\GitHub CLI` and `~/.config/gh`, each that
   applies;
-- hardline's store: `~/.cache/hardline-mcp`, and `HARDLINE_DB` with its
-  journal files wherever it points;
+- hardline's store: `~/.cache/hardline-mcp`, `HARDLINE_DB` with its
+  journal files wherever it points, and `HARDLINE_GITHUB_SNAPSHOT_DIR`, where
+  stored GitHub snapshots (other reviews' diffs) are kept;
 - `~/.ssh`, so no git-over-SSH inside a reviewer.
 
 Each path is denied under its own spelling and its resolved one, so a

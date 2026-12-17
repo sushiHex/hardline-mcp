@@ -366,7 +366,12 @@ def _codex_unreadable(env: dict[str, str], clean: bool = False) -> list[Path]:
     if clean:
         whole = _clean_denied_whole(env)
         codex_homes = {Path(env["CODEX_HOME"]): None}
+    try:  # other reviews' diffs, private repositories' included, wherever they are kept
+        snapshots = [github_context.store_dir()]
+    except github_context.CollectionError:
+        snapshots = []  # a relative setting: storage refuses it, so nothing is kept there
     return [
+        *(path for path in snapshots if path is not None),
         *claude_homes,
         home / ".claude.json",
         *whole,
