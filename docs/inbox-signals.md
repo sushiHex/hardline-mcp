@@ -91,7 +91,9 @@ notice exactly as if you had typed it.
   app-server client started without `threadSource` is one only when it has no
   `parent_thread_id` and its `session_id` is its own thread id (Codex Desktop,
   #114; see [Codex queue wake](codex-queue-wake.md)). Until then, nothing
-  can be queued. A subagent's server that calls hardline says so: senders see
+  can be queued. A Codex `SessionStart` hook arms it at the session's first
+  turn instead, before the model calls anything
+  ([setup](codex-queue-wake.md#pinned-at-the-first-turn-the-sessionstart-hook)). A subagent's server that calls hardline says so: senders see
   `recipient_delivery: not_top_level`.
 - **Coalescing.** One notice is outstanding at a time; only its receipt
   releases it. Only mail not yet announced triggers a notice, so deferred mail
