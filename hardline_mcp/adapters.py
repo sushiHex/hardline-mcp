@@ -1146,7 +1146,7 @@ def owned_recipients(agent: Optional[str] = None) -> tuple[str, ...]:
     base = base_agent(agent) if agent else self_agent()
     if not base:
         return ()
-    return tuple(f"{base}:{suffix}" for suffix in held_lanes())
+    return qualify(base, held_lanes())
 
 
 def self_agent() -> Optional[str]:
@@ -2247,6 +2247,11 @@ def _validate_github(
     return None
 
 
+def _refused(error: str) -> tuple[dict, None]:
+    """A validator's ``(error, resolved_workdir)`` answer for a refusal."""
+    return {"ok": False, "error": error}, None
+
+
 def _validate_workdir_write(
     name: str, mode: str, workdir: str | None, write: bool
 ) -> tuple[dict | None, str | None]:
@@ -2260,37 +2265,22 @@ def _validate_workdir_write(
     if write:
         enabled, error = _write_enabled()
         if error is not None:
-            return {"ok": False, "error": f"{name} {error}"}, None
+            return _refused(f"{name} {error}")
         if not enabled:
-            return {
-                "ok": False,
-                "error": (
-                    f"{name} write mode is disabled for this hardline-mcp process; "
-                    "set HARDLINE_ALLOW_WRITE=1 in its environment to enable it"
-                ),
-            }, None
+            return _refused(
+                f"{name} write mode is disabled for this hardline-mcp process; "
+                "set HARDLINE_ALLOW_WRITE=1 in its environment to enable it"
+            )
     if mode == "advisory" and workdir is not None:
-        return {
-            "ok": False,
-            "error": f"{name} advisory mode uses a neutral directory and cannot accept workdir",
-        }, None
+        return _refused(f"{name} advisory mode uses a neutral directory and cannot accept workdir")
     if write and mode == "advisory":
-        return {
-            "ok": False,
-            "error": f"{name} write mode is incompatible with advisory mode",
-        }, None
+        return _refused(f"{name} write mode is incompatible with advisory mode")
     if write and workdir is None:
-        return {
-            "ok": False,
-            "error": f"{name} write mode requires an explicit workdir",
-        }, None
+        return _refused(f"{name} write mode requires an explicit workdir")
     if workdir is not None and (
         not isinstance(workdir, str) or not Path(workdir).is_dir()
     ):
-        return {
-            "ok": False,
-            "error": f"{name} workdir must be an existing directory",
-        }, None
+        return _refused(f"{name} workdir must be an existing directory")
     if workdir is not None:
         return None, str(Path(workdir).resolve())
     return None, None
@@ -2315,32 +2305,23 @@ def validate_request(
     fail before consuming capacity and direct calls retain the same rules.
     """
     if context not in _CODEX_CONTEXTS:
-        return {
-            "ok": False,
-            "error": f"unsupported context {context!r}; expected one of {sorted(_CODEX_CONTEXTS)}",
-        }, None
+        return _refused(f"unsupported context {context!r}; expected one of {sorted(_CODEX_CONTEXTS)}")
     efforts, modes = {
         "codex": (_CODEX_EFFORTS, _CODEX_MODES),
         "claude": (_CLAUDE_EFFORTS, _CLAUDE_MODES),
     }[agent]
     name = agent.title()
     if effort not in efforts:
-        return {
-            "ok": False,
-            "error": f"unsupported {name} effort {effort!r}; expected one of {sorted(efforts)}",
-        }, None
+        return _refused(f"unsupported {name} effort {effort!r}; expected one of {sorted(efforts)}")
     if mode not in modes:
-        return {
-            "ok": False,
-            "error": f"unsupported {name} mode {mode!r}; expected one of {sorted(modes)}",
-        }, None
+        return _refused(f"unsupported {name} mode {mode!r}; expected one of {sorted(modes)}")
     if agent == "codex":
         # Here, before a family model is resolved through `codex debug models`
         # or an async job admitted: a typo must spawn nothing.
         try:
             _codex_sandbox()
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}, None
+            return _refused(str(exc))
     error, resolved = _validate_workdir_write(name, mode, workdir, write)
     error = error or _validate_github(
         name, github, github_exclude, github_tools, workdir, write

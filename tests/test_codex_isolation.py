@@ -15,6 +15,7 @@ import pytest
 from hardline_mcp import adapters
 from hardline_mcp.adapters import _codex_features as REAL_FEATURES
 from hardline_mcp.adapters import _codex_mcp_servers as REAL_LISTING
+from test_adapters import _overrides
 
 CONNECTORS = ["-c", "features.apps=false", "-c", "features.plugins=false"]
 FEATURES_OUT = "apps   stable  true\nplugins  stable  true\nhooks  stable  true\n"
@@ -75,10 +76,6 @@ def _listing(calls):
 
 def _before_prompt(argv):
     return argv[: argv.index("--")]
-
-
-def _overrides(argv):
-    return [b for a, b in zip(argv, argv[1:]) if a == "-c"]
 
 
 def _disabled_servers(argv):

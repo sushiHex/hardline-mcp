@@ -274,7 +274,7 @@ def state(
         "traffic": traffic,
         "traffic_by": by_agent,
         "traffic_unanswered": pending,
-        "temporary": sorted(_clip(l["lane"]) for l in lanes if l["temp"]),
+        "temporary": sorted(l["lane"] for l in lanes if l["temp"]),
         "links": [
             {
                 "from": _clip(r["sender"]),
@@ -307,13 +307,8 @@ class _Shared:
             return made
 
 
-def _handler(db_path: Optional[Path], port: int) -> type:
+def _handler(db_path: Optional[Path]) -> type:
     shared = _Shared(db_path)
-    # A browser tab on another site can reach 127.0.0.1, and a rebound DNS name
-    # reaches it with that name in Host. Only the address this server was
-    # opened on is answered, and a cross-site Origin is refused outright.
-    hosts = {f"{HOST}:{port}", f"localhost:{port}"}
-    origins = {f"http://{h}" for h in hosts}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "hardline-dash"
@@ -339,6 +334,12 @@ def _handler(db_path: Optional[Path], port: int) -> type:
             self.wfile.write(body)
 
         def do_GET(self) -> None:
+            # A browser tab on another site can reach 127.0.0.1, and a rebound DNS name
+            # reaches it with that name in Host. Only the address this server was
+            # opened on is answered, and a cross-site Origin is refused outright.
+            port = self.server.server_address[1]
+            hosts = {f"{HOST}:{port}", f"localhost:{port}"}
+            origins = {f"http://{h}" for h in hosts}
             if self.headers.get("Host") not in hosts or self.headers.get("Origin", None) not in (None, *origins):
                 return self._send(403, b"forbidden", "text/plain")
             target = urlsplit(self.path)
@@ -367,10 +368,7 @@ class _Server(ThreadingHTTPServer):
 def serve(db_path: Optional[Path] = None, port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
     """Bind and return the server (the caller runs it); ``port`` 0 picks a free one."""
     state(db_path)  # fail on a missing store before binding
-    server = _Server((HOST, port), _handler(db_path, port))
-    if port == 0:  # the handler must know the port it ended up on
-        server.RequestHandlerClass = _handler(db_path, server.server_address[1])
-    return server
+    return _Server((HOST, port), _handler(db_path))
 
 
 def main(argv: Optional[list[str]] = None) -> int:

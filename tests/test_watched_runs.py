@@ -106,9 +106,11 @@ def _dies(pid: int, within: float = 10.0) -> bool:
     return True
 
 
-def test_limits_hold_over_a_grandchild_left_holding_the_pipes():
+def test_limits_hold_over_a_grandchild_left_holding_the_pipes(monkeypatch):
     """The launcher exits; what it left keeps the output open and says nothing.
     The run still ends at the idle limit instead of waiting on the grandchild."""
+    if os.name == "nt":  # the orphan holds the pipes past any drain: don't wait it all out
+        monkeypatch.setattr(adapters, "_DRAIN_S", 2.0)
     code = GRANDCHILD.format(kid="import time; time.sleep(30)")
     started = time.monotonic()
     out = adapters._run_cmd(_child(code), timeout_s=120, idle_s=1)

@@ -39,7 +39,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from .mailbox import _connect, _default_now, _iso, _resolve_db
+from .mailbox import _bounded, _connect, _default_now, _iso, _resolve_db
 from .procid import (
     DEAD,
     current_identity,
@@ -421,11 +421,7 @@ def _query(
 ):
     """The filtered SELECT, shared so listing and listing_with_counts cannot
     drift apart. Assumes the caller has already swept."""
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        limit = DEFAULT_JOB_LIMIT
-    limit = max(1, min(limit, MAX_JOB_LIMIT))
+    limit = _bounded(limit, DEFAULT_JOB_LIMIT, MAX_JOB_LIMIT)
 
     where: list[str] = []
     params: list = []

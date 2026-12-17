@@ -72,8 +72,8 @@ def _top_level(thread: str, turn: dict) -> bool:
     return turn.get("parent_thread_id") is None and turn.get("session_id") == thread
 
 
-def _names(d: dict) -> str:
-    names = sorted(str(k)[:40] for k in d)
+def _names(keys) -> str:
+    names = sorted(str(k)[:40] for k in keys)
     return "[" + ", ".join(names[:16]) + (f", +{len(names) - 16} more" if len(names) > 16 else "") + "]"
 
 
@@ -100,10 +100,10 @@ def shape(meta) -> str:
     elif turn is not None:
         parts.append(f"turn metadata {type(turn).__name__}")
     if isinstance(thread, str) and thread:
-        fields = [*((k, v) for k, v in meta.items() if k != "threadId")]
+        fields = [(k, v) for k, v in meta.items() if k != "threadId"]
         if isinstance(turn, dict):
             fields += [(f"turn.{k}", v) for k, v in turn.items()]
-        parts.append(f"equal to threadId {_names({k: 0 for k, v in fields if v == thread})}")
+        parts.append(f"equal to threadId {_names(k for k, v in fields if v == thread)}")
     return "; ".join(parts)
 
 
@@ -208,8 +208,7 @@ class CodexWake(announce.Announcer):
             return "codex queue"
         return "codex steer"
 
-    def notice(self, nonce: str) -> str:
-        return notice(nonce)
+    notice = staticmethod(notice)
 
     def send(self, thread: str, text: str) -> None:
         """Steer into the turn that last called us, else queue.
@@ -269,10 +268,6 @@ class CodexWake(announce.Announcer):
                 self.routes[counter] = self.routes.get(counter, 0) + 1
             self._routes_dirty = True
         self._flush()
-
-    def _note(self, line: str) -> None:
-        with self._lock:
-            self._notes.append(line)
 
     def state(self) -> Optional[str]:
         """``not_top_level`` while unpinned and so marked, as readers of the
@@ -375,7 +370,7 @@ class CodexWake(announce.Announcer):
         event loop: memory only, under the lock.
         """
         meta = params.get("_meta") if isinstance(params, dict) else None
-        if isinstance(params, dict) and params.get("name") == HOOK_TOOL and isinstance(meta, dict) \
+        if isinstance(meta, dict) and params.get("name") == HOOK_TOOL \
                 and "x-codex-turn-metadata" not in meta:
             return  # a hook's call: the tool itself decides (pin_from_hook)
         parsed = _parse(meta)

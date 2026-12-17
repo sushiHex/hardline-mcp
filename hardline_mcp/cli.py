@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
+
+# command -> module whose main(argv) runs it, imported only when chosen
+_COMMANDS = {"watch": "watch", "watch-codex": "wake_codex", "report": "report", "dash": "dash"}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -11,25 +15,12 @@ def main(argv: list[str] | None = None) -> None:
         from .server import serve
 
         serve()
-    elif args[0] == "watch":
-        from .watch import main as watch
-
-        raise SystemExit(watch(args[1:]))
-    elif args[0] == "watch-codex":
-        from .wake_codex import main as wake
-
-        raise SystemExit(wake(args[1:]))
-    elif args[0] == "report":
-        from .report import main as report
-
-        raise SystemExit(report(args[1:]))
-    elif args[0] == "dash":
-        from .dash import main as dash
-
-        raise SystemExit(dash(args[1:]))
+    elif args[0] in _COMMANDS:
+        module = importlib.import_module(f".{_COMMANDS[args[0]]}", __package__)
+        raise SystemExit(module.main(args[1:]))
     elif args in (["-h"], ["--help"]):
         print(
-            "Usage: hardline-mcp [watch | watch-codex | report | dash] [OPTIONS]\n\n"
+            f"Usage: hardline-mcp [{' | '.join(_COMMANDS)}] [OPTIONS]\n\n"
             "Omit COMMAND to serve MCP over stdio. Use COMMAND --help for options."
         )
     else:

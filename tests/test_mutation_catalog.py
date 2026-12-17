@@ -21,10 +21,10 @@ KEYS = {"file", "before", "after", "tests"}
 
 def stale(cases: dict) -> list[str]:
     """Cases ``mutate.py`` would refuse to apply, by its own rule."""
-    found = []
+    found, texts = [], {}
     for name, case in cases.items():
         try:
-            mutate._validate(ROOT, case)
+            mutate._validate(ROOT, case, texts)
         except (ValueError, OSError) as exc:
             found.append(f"{name}: {exc}")
     return found
@@ -32,16 +32,18 @@ def stale(cases: dict) -> list[str]:
 
 def unselected(cases: dict) -> list[str]:
     """Selectors naming a test that no longer exists: a rename selects nothing."""
-    found = []
+    found, defined = [], {}
     for name, case in cases.items():
         for selector in case["tests"]:
             path, _, test = selector.partition("::")
             function = test.split("[", 1)[0].split("::")[-1]
-            try:
-                source = (ROOT / path).read_text(encoding="utf-8")
-            except OSError:
-                source = ""
-            if not re.search(rf"^\s*(async )?def {re.escape(function)}\(", source, re.M):
+            if path not in defined:
+                try:
+                    source = (ROOT / path).read_text(encoding="utf-8")
+                except OSError:
+                    source = ""
+                defined[path] = set(re.findall(r"^\s*(?:async )?def (\w+)\(", source, re.M))
+            if function not in defined[path]:
                 found.append(f"{name}: {selector}")
     return found
 

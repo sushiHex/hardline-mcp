@@ -13,7 +13,6 @@ import pytest
 
 from hardline_mcp import announce, claude_inbox, delivery, mailbox, server
 from test_claude_inbox import INBOX, Posts, claude, store  # noqa: F401 - fixture
-from test_claude_inbox import nonce_of as inbox_nonce
 from test_channel import LANE
 from test_codex_queue import Queue, _armed, call, codex, lane, nonce_of  # noqa: F401 - fixture
 
@@ -165,7 +164,7 @@ async def test_a_claude_write_that_failed_is_posted_again(store, monkeypatch):  
         _, first = await posts.wait(1)
         posts.fail = None
         _, second = await posts.wait(2)
-        assert inbox_nonce(second) == inbox_nonce(first)
+        assert nonce_of(second) == nonce_of(first)
         tg.cancel_scope.cancel()
 
 
@@ -185,7 +184,7 @@ async def test_a_resend_that_reached_nothing_leaves_the_notice_unsettled(store, 
         await posts.wait(2)
         posts.fail = None
         _, third = await posts.wait(3, timeout=10.0)
-        assert inbox_nonce(third) == inbox_nonce(first)
+        assert nonce_of(third) == nonce_of(first)
         assert wake.facts["oldest_unreceipted_at"] == owed, "the push is still owed since the first"
         assert delivery.derive(wake.facts, owed + delivery.GRACE) == "unreceipted"
         tg.cancel_scope.cancel()
@@ -202,7 +201,7 @@ async def test_a_resend_chosen_before_its_receipt_goes_out_and_settles_nothing(s
         sends.append(text)
         if len(sends) == 2:  # the resend, already chosen: its receipt arrives first
             (wake,) = [w for w in announce._installed if isinstance(w, claude_inbox.ClaudeInboxWake)]
-            assert wake.accept_receipt(inbox_nonce(text))
+            assert wake.accept_receipt(nonce_of(text))
         raise OSError("broken pipe")
 
     async with anyio.create_task_group() as tg:

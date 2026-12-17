@@ -15,6 +15,7 @@ import pytest
 
 from hardline_mcp import adapters, announce, channel, codex_queue, codex_steer, mailbox, server
 from test_channel import serving
+from test_claude_inbox import nonce_of
 
 THREAD = "01a11615-8a45-7d40-a4d2-7912b0a4a28e"
 OTHER = "01a11615-8a45-7d40-a4d2-000000000002"
@@ -111,10 +112,6 @@ TURN2 = "01a13d10-94c1-7c41-bfd8-000000000002"
 TURN3 = "01a13d10-94c1-7c41-bfd8-000000000003"
 ACCEPTED = codex_steer.Outcome(codex_steer.ACCEPTED, None, "codex/test")
 REFUSED = codex_steer.Outcome(codex_steer.REFUSED, "no active turn to steer", "codex/test")
-
-
-def nonce_of(text):
-    return text.split("receipt='", 1)[1].split("'", 1)[0]
 
 
 # ── the address ─────────────────────────────────────────────────────────────
