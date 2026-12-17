@@ -667,7 +667,7 @@ def reproducible_lane_suffix() -> str:
     label = os.environ.get("HARDLINE_AGENT_LABEL", "").strip()
     if label:
         return label
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    session_id = conversation_id()
     if session_id:
         project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
         name = Path(project).name if project else Path.cwd().name
@@ -1212,7 +1212,7 @@ def intrinsic_agent() -> Optional[str]:
     declared = os.environ.get("HARDLINE_AGENT", "").strip().lower()
     if declared in known_agents():
         return declared
-    if os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip():
+    if conversation_id():
         return "claude"
     return None
 
@@ -1788,16 +1788,16 @@ def _as_text(stream: object) -> str:
     return str(stream)
 
 
-# Never inherited by a spawned agent. --strict-mcp-config stops the child
-# DISCOVERING hardline through the host's MCP config, but it does not stop it
-# reaching hardline another way - launching `claude --mcp-config`, running the
-# hardline executable, or starting any other agent CLI that can. With this
-# variable inherited, every one of those routes comes back write-enabled, so
-# one authorized write call multiplies into unbounded unattended ones. Removing
-# it from the child's environment is the boundary; hiding one discovery route
-# is not.
-# Never inherited by a spawned agent. Write permission was the original reason;
-# the session-identity variables are here because a spawned agent loads its own
+# Never inherited by a spawned agent. Write permission was the original reason:
+# --strict-mcp-config stops the child DISCOVERING hardline through the host's
+# MCP config, but not reaching it another way (`claude --mcp-config`, the
+# hardline executable, any other agent CLI that can). With HARDLINE_ALLOW_WRITE
+# inherited, every one of those routes comes back write-enabled, so one
+# authorized write call multiplies into unbounded unattended ones. Removing it
+# from the child's environment is the boundary; hiding one discovery route is
+# not.
+#
+# The session-identity variables are here because a spawned agent loads its own
 # hardline, and that child would read whichever of these it inherited and
 # register as a SECOND consumer of the spawning session's lane - draining the
 # very mail it was dispatched to help with. The ancestry guard cannot catch
@@ -2509,13 +2509,11 @@ def _codex_catalog(
             return None, error["error"]
         cwd = workdir if context == "clean" else str(Path(neutral_root) / "workspace")
     else:
-        env, cwd = dict(os.environ), workdir
-    for name in _AGENT_CHILD_STRIPPED_ENV:
-        env.pop(name, None)
+        env, cwd = None, workdir
     try:
         run = _run_cmd(
             [_prefix_for("codex")[0], "debug", "models"],
-            env=env,
+            env=_agent_env(env),
             cwd=cwd,
             timeout_s=_CODEX_CATALOG_TIMEOUT_S,
         )
@@ -2910,10 +2908,7 @@ def _parse_codex_jsonl(
         ),
         None,
     )
-    if terminal is not None and terminal.get("type") == "turn.failed":
-        detail = terminal.get("error")
-        if isinstance(detail, dict):
-            detail = detail.get("message") or detail
+    def failed(detail) -> dict:
         return _with_damage(
             {
                 "ok": False,
@@ -2922,29 +2917,25 @@ def _parse_codex_jsonl(
             },
             malformed,
         )
-    completed = (
-        terminal if terminal and terminal.get("type") == "turn.completed" else None
-    )
-    if completed is None:
+
+    if terminal is not None and terminal.get("type") == "turn.failed":
+        detail = terminal.get("error")
+        if isinstance(detail, dict):
+            detail = detail.get("message") or detail
+        return failed(detail)
+    # From here ``terminal`` is a turn.completed event, or None.
+    if terminal is None:
         error_event = next(
             (e for e in reversed(events) if e.get("type") == "error"), None
         )
         if error_event is not None:
-            detail = error_event.get("message") or error_event.get("error")
-            return _with_damage(
-                {
-                    "ok": False,
-                    "error": f"Codex turn failed: {detail or 'unknown error'}",
-                    "thread_id": thread.get("thread_id"),
-                },
-                malformed,
-            )
+            return failed(error_event.get("message") or error_event.get("error"))
     messages = [
         item["text"]
         for item in _completed_items(events, "agent_message")
         if isinstance(item.get("text"), str)
     ]
-    if completed is None or not messages:
+    if terminal is None or not messages:
         return _unparsed_error("Codex JSONL", malformed, first_error, output)
     response = {
         "ok": True,
@@ -2955,7 +2946,7 @@ def _parse_codex_jsonl(
         "requested_effort": requested_effort,
         "effective_effort": None,
         "thread_id": thread.get("thread_id"),
-        "usage": completed.get("usage") or {},
+        "usage": terminal.get("usage") or {},
     }
     if subscription_configured is not None:
         response["subscription_configured"] = subscription_configured

@@ -310,6 +310,17 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _rows_or_empty(conn: sqlite3.Connection, sql: str, *params) -> list:
+    """A read of a table created on first use: no rows in a store that has
+    never written one (or an older revision rebuilt), any other error raised."""
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return []
+
+
 # Columns added to an EXISTING table after it first shipped. CREATE TABLE IF
 # NOT EXISTS cannot add them, so a store created by an earlier version keeps
 # the old shape and every write naming the new column fails.
@@ -401,7 +412,6 @@ def _ensure_initialized(db_path: Path) -> None:
         if key in _initialized_paths:
             return
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        last_error: Optional[sqlite3.OperationalError] = None
         for attempt in range(_INIT_ATTEMPTS):
             try:
                 with closing(sqlite3.connect(str(db_path), timeout=10.0)) as conn:
@@ -430,12 +440,9 @@ def _ensure_initialized(db_path: Path) -> None:
                 # behind a misleading one.
                 if "locked" not in str(exc) and "busy" not in str(exc):
                     raise
-                last_error = exc
                 if attempt == _INIT_ATTEMPTS - 1:
                     raise
                 time.sleep(_INIT_BACKOFF_S * (attempt + 1))
-        else:  # pragma: no cover - loop always breaks or raises
-            raise last_error  # type: ignore[misc]
         _initialized_paths.add(key)
 
 

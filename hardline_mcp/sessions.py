@@ -75,7 +75,14 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import bindings
-from .mailbox import PROCESS_REVISIONS_TABLE, _connect, _default_now, _iso, _resolve_db
+from .mailbox import (
+    PROCESS_REVISIONS_TABLE,
+    _connect,
+    _default_now,
+    _iso,
+    _resolve_db,
+    _rows_or_empty,
+)
 from .procid import ALIVE, DEAD, UNKNOWN, current_identity, instance_state, process_key
 
 
@@ -200,12 +207,7 @@ def record_revision(revision: Optional[str], *, db_path: Optional[Path] = None) 
 
 def _revisions(conn: sqlite3.Connection) -> dict[tuple, str]:
     """Recorded revisions by (pid, process_key); none in a store without the table."""
-    try:
-        rows = conn.execute("SELECT pid, process_key, revision FROM process_revisions")
-    except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
-        return {}
+    rows = _rows_or_empty(conn, "SELECT pid, process_key, revision FROM process_revisions")
     return {(pid, key): revision for pid, key, revision in rows}
 
 

@@ -50,6 +50,7 @@ from . import (
     jobs,
     mailbox,
     procid,
+    package_version,
     sessions,
     watch,
 )
@@ -626,8 +627,7 @@ def _heartbeat() -> None:
     now = time.monotonic()
     if _last_heartbeat and now - _last_heartbeat[-1] < _HEARTBEAT_S:
         return
-    _last_heartbeat.append(now)
-    del _last_heartbeat[:-1]
+    _last_heartbeat[:] = [now]
     _announce_self()
     _fulfil_pending()
 
@@ -1451,10 +1451,7 @@ def _restore_policy(thread: str | None) -> str | None:
         return f"this process is {agent!r}"
     if procid.current_identity()[1] is None:
         return "no process identity"
-    host = adapters.host_identity()
-    if host.get("host_pid") is not None and procid.instance_state(
-        host["host_pid"], host.get("host_key")
-    ) == procid.DEAD:
+    if sessions.host_state(adapters.host_identity()) == procid.DEAD:
         return "launching host exited"
     return None
 
@@ -1976,12 +1973,6 @@ async def server_info() -> dict:
     answered by counting processes and diffing tool rosters. Reporting the
     version and the effective limits makes that one call.
     """
-    try:
-        from importlib.metadata import version as _pkg_version
-
-        pkg_version = _pkg_version("hardline-mcp")
-    except Exception:  # noqa: BLE001 - version is diagnostic, never fatal
-        pkg_version = "unknown"
     revision = _code_revision()
     head = await _in_thread(_read_head)  # one snapshot: the checkout and its note agree
     checkout, revision_note = head[1] or None, _revision_note(head)
@@ -1995,7 +1986,7 @@ async def server_info() -> dict:
 
     write_ok, write_err = adapters._write_enabled()
     return {
-        "version": pkg_version,
+        "version": package_version(),
         # The version cannot tell two of these processes apart; the revision
         # can. Several incompatible ones run against one store at a time.
         "code_revision": revision,
@@ -2773,12 +2764,9 @@ def _plan_claude_dispatch(
                     "requested_provider": "claude",
                     "selected_provider": None,
                     "reason": error,
-                    "reserve_override": {
-                        "requested": True,
-                        "applied": False,
-                        "reason": override_reason,
-                        "authority": "caller_asserted",
-                    },
+                    "reserve_override": _reserve_override_audit(
+                        requested=True, applied=False, reason=override_reason
+                    ),
                 },
                 selected_agent=None,
                 decision="blocked",
