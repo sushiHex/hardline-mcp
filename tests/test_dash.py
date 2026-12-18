@@ -250,7 +250,8 @@ def test_a_request_names_one_known_span():
 @pytest.fixture
 def served(tmp_path):
     server = dash.serve(_store(tmp_path), 0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # A short poll: shutdown() waits for the loop's next look at its flag.
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     yield server.server_address[1]
     server.shutdown()

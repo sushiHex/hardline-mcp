@@ -33,18 +33,16 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import uuid
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from .mailbox import _connect, _default_now, _iso, _resolve_db
+from .mailbox import _bounded, _connect, _default_now, _iso, _resolve_db
 from .procid import (
     DEAD,
     current_identity,
-    instance_alive,
     instance_state,
     pid_alive,
     process_key,
@@ -423,11 +421,7 @@ def _query(
 ):
     """The filtered SELECT, shared so listing and listing_with_counts cannot
     drift apart. Assumes the caller has already swept."""
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        limit = DEFAULT_JOB_LIMIT
-    limit = max(1, min(limit, MAX_JOB_LIMIT))
+    limit = _bounded(limit, DEFAULT_JOB_LIMIT, MAX_JOB_LIMIT)
 
     where: list[str] = []
     params: list = []
@@ -445,10 +439,13 @@ def _query(
         where.append(f"state IN ({marks})")
         params.extend(sorted(ACTIVE_STATES))
 
-    sql = "SELECT * FROM jobs"
+    # Pick the page by rowid first, then read only those rows: ordering whole
+    # rows would read every stored request and result just to sort them.
+    order = " ORDER BY created_at DESC, rowid DESC"
+    sql = "SELECT rowid FROM jobs"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+    sql = f"SELECT * FROM jobs WHERE rowid IN ({sql}{order} LIMIT ?){order}"
     params.append(limit)
     return conn.execute(sql, tuple(params)).fetchall()
 
@@ -684,8 +681,3 @@ def counts(
             "SELECT state, COUNT(*) FROM jobs GROUP BY state"
         ).fetchall()
     return {r[0]: r[1] for r in rows}
-
-
-def python_executable() -> str:
-    """Recorded in job requests so a stale interpreter is visible in the row."""
-    return sys.executable

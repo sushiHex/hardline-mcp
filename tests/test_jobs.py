@@ -629,8 +629,11 @@ def test_listing_filters_and_is_newest_first(tmp_path):
     assert made[0] not in {j["job_id"] for j in jobs.listing(active_only=True, db_path=db)}
 
 
-def test_listing_is_bounded_like_every_other_read(tmp_path):
+def test_listing_is_bounded_like_every_other_read(tmp_path, monkeypatch):
     db = tmp_path / "mb.db"
+    # Small bounds, read at call time: the rule, without 200 single-commit jobs.
+    monkeypatch.setattr(jobs, "MAX_JOB_LIMIT", 5)
+    monkeypatch.setattr(jobs, "DEFAULT_JOB_LIMIT", 3)
     for _ in range(jobs.MAX_JOB_LIMIT + 10):
         _create(db)
     assert len(jobs.listing(limit=10_000, db_path=db)) == jobs.MAX_JOB_LIMIT

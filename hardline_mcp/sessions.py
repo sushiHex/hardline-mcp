@@ -75,7 +75,14 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import bindings
-from .mailbox import PROCESS_REVISIONS_TABLE, _connect, _default_now, _iso, _resolve_db
+from .mailbox import (
+    PROCESS_REVISIONS_TABLE,
+    _connect,
+    _default_now,
+    _iso,
+    _resolve_db,
+    _rows_or_empty,
+)
 from .procid import ALIVE, DEAD, UNKNOWN, current_identity, instance_state, process_key
 
 
@@ -200,12 +207,7 @@ def record_revision(revision: Optional[str], *, db_path: Optional[Path] = None) 
 
 def _revisions(conn: sqlite3.Connection) -> dict[tuple, str]:
     """Recorded revisions by (pid, process_key); none in a store without the table."""
-    try:
-        rows = conn.execute("SELECT pid, process_key, revision FROM process_revisions")
-    except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
-        return {}
+    rows = _rows_or_empty(conn, "SELECT pid, process_key, revision FROM process_revisions")
     return {(pid, key): revision for pid, key, revision in rows}
 
 
@@ -356,6 +358,20 @@ def survey(
     return rows
 
 
+def _refusing_probe() -> Callable[[int, Optional[str]], str]:
+    """``instance_state``, remembering only answers that REFUSE (alive,
+    unknown); one that would grant (dead) is asked again. A stale reuse can
+    only refuse, never hand a live holder's name away."""
+    asked: dict[tuple, str] = {}
+
+    def probe(pid_: int, key_: Optional[str]) -> str:
+        if asked.get((pid_, key_), DEAD) == DEAD:
+            asked[(pid_, key_)] = instance_state(pid_, key_)
+        return asked[(pid_, key_)]
+
+    return probe
+
+
 def restore(
     thread: str,
     candidates: list[dict],
@@ -386,13 +402,7 @@ def restore(
     """
     pid, key = current_identity()
     stamp = _iso(now_fn())
-    asked: dict[tuple, str] = {}
-
-    def probe(pid_: int, key_: Optional[str]) -> str:
-        if asked.get((pid_, key_), DEAD) == DEAD:  # re-ask a grant, reuse a refusal
-            asked[(pid_, key_)] = instance_state(pid_, key_)
-        return asked[(pid_, key_)]
-
+    probe = _refusing_probe()
     accepted, new, outcomes, inherited = [], [], {}, {}
     order: list[tuple[str, int]] = []
     with closing(_connect(_resolve_db(db_path))) as conn:
@@ -628,16 +638,8 @@ def _acquire(
     accepted, refused = [], []
     inherited = 0
     # Probed before the single writer is reserved, not while holding it: the
-    # rule runs once outside, and inside an answer that REFUSES (alive,
-    # unknown) is reused, while one that would grant (dead) is asked again.
-    # A stale reuse can only refuse, never hand a live holder's name away.
-    asked: dict[tuple, str] = {}
-
-    def probe(pid_: int, key_: Optional[str]) -> str:
-        if asked.get((pid_, key_), DEAD) == DEAD:
-            asked[(pid_, key_)] = instance_state(pid_, key_)
-        return asked[(pid_, key_)]
-
+    # rule runs once outside, and inside a refusal is reused.
+    probe = _refusing_probe()
     with closing(_connect(_resolve_db(db_path))) as conn:
         for lane in requested:
             _refusal(conn, lane, pid, probe)
@@ -786,7 +788,7 @@ def _group(rows: list[sqlite3.Row]) -> list[dict]:
             entry["lanes"] = []
             by_pid[row["pid"]] = entry
         entry["lanes"].append(row["lane"])
-        # Rows are in claimed_at order, so the last one wins as the current name.
+        # Rows are in seq (claim) order, so the last one wins as the current name.
         entry["lane"] = row["lane"]
         entry["label"] = row["label"]
     return sorted(by_pid.values(), key=lambda e: (e["started_at"], e["pid"]))

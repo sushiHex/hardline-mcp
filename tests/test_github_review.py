@@ -19,6 +19,8 @@ import pytest
 
 from hardline_mcp import adapters
 from hardline_mcp import github_context as gc
+from test_adapters import _overrides
+from test_codex_isolation import _before_prompt
 
 FIXTURES = Path(__file__).parent / "fixtures" / "github"
 CODEX_REPLY = "\n".join(
@@ -122,14 +124,6 @@ def world(monkeypatch):
     monkeypatch.setattr(adapters.subprocess, "Popen", popen)
     monkeypatch.setattr(adapters, "_kill_tree", lambda proc: None)
     return World
-
-
-def _before_prompt(argv):
-    return argv[: argv.index("--")]
-
-
-def _overrides(argv):
-    return [b for a, b in zip(argv, argv[1:]) if a == "-c"]
 
 
 def _instructions(argv):

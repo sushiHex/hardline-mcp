@@ -5,7 +5,6 @@ forgets a key drops it silently: the reviewer runs, answers, and never saw the
 PR. So every route gets a test that the evidence request arrives.
 """
 
-import json
 
 import pytest
 

@@ -833,6 +833,28 @@ def test_a_relocated_store_is_denied_where_it_resolves(monkeypatch, windows, sec
     assert _denies(access, [tmp_path / "rel" / "mb.db"])
 
 
+def test_a_relocated_snapshot_store_is_denied(monkeypatch, windows, secret_home, tmp_path):
+    """Stored GitHub snapshots hold other reviews' diffs, private repositories'
+    included: moved out of ~/.cache/hardline-mcp, they are denied where they are."""
+    (tmp_path / "snapshots").mkdir()
+    monkeypatch.setenv("HARDLINE_GITHUB_SNAPSHOT_DIR", str(tmp_path / "snapshots"))
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("codex reply")))
+    adapters.ask_codex("summarize")
+    assert _denies(_access(calls[0]["cmd"]), [tmp_path / "snapshots"])
+
+
+def test_a_relative_snapshot_setting_still_lets_a_plain_review_run(monkeypatch, windows, secret_home):
+    """Storage refuses a relative directory, so nothing is kept there; a review
+    with no github evidence must not fail over it."""
+    monkeypatch.setenv("HARDLINE_GITHUB_SNAPSHOT_DIR", "snapshots")
+    _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("codex reply")))
+    try:
+        result = adapters.ask_codex("summarize")
+    except Exception as exc:  # noqa: BLE001 - the failure under test
+        raise AssertionError(f"a plain review failed over the setting: {exc!r}") from exc
+    assert result["ok"] is True
+
+
 def test_both_claude_homes_are_denied(monkeypatch, windows, secret_home, tmp_path):
     """A relocated Claude home does not prove the default one empty."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))

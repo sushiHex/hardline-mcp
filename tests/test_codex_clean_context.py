@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from hardline_mcp import adapters, server
-from test_adapters import _codex_reply, _pin
+from test_adapters import _codex_reply, _link, _pin
 from test_codex_agents_md import _refused
 from test_github_forwarding import _recorder, async_store  # noqa: F401 - fixture
 
@@ -35,17 +35,6 @@ def home(monkeypatch, tmp_path):
 def _git(root: Path, name: str = ".git") -> None:
     (root / name).mkdir(parents=True)
     (root / name / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-
-
-def _link(target: Path, link: Path) -> None:
-    """A directory link anyone can make: a junction on Windows, where a symlink
-    needs privilege, and a symlink elsewhere."""
-    if os.name == "nt":
-        import _winapi
-
-        _winapi.CreateJunction(str(target), str(link))
-    else:
-        link.symlink_to(target, target_is_directory=True)
 
 
 @pytest.fixture

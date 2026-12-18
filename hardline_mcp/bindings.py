@@ -24,7 +24,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .mailbox import THREAD_NAMES_INDEX, THREAD_NAMES_TABLE, _connect, _resolve_db
+from .mailbox import THREAD_NAMES_INDEX, THREAD_NAMES_TABLE, _connect, _resolve_db, _rows_or_empty
 
 
 def ensure(conn: sqlite3.Connection) -> None:
@@ -134,16 +134,12 @@ def unheld(
     process can bind after it, which admission accepts as its boundary."""
     held = set(held)
     with closing(_connect(_resolve_db(db_path))) as conn:
-        try:
-            rows = conn.execute(
-                "SELECT lane, pid, process_key FROM thread_names"
-                " WHERE thread = ? AND substr(lane, 1, ?) = ? ORDER BY seq DESC",
-                (thread, len(prefix), prefix),
-            ).fetchall()
-        except sqlite3.OperationalError as exc:
-            if not _absent(exc):
-                raise
-            return []
+        rows = _rows_or_empty(
+            conn,
+            "SELECT lane, pid, process_key FROM thread_names"
+            " WHERE thread = ? AND substr(lane, 1, ?) = ? ORDER BY seq DESC",
+            thread, len(prefix), prefix,
+        )
     return [
         {"lane": lane, "pid": pid, "process_key": key}
         for lane, pid, key in rows

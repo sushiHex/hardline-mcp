@@ -191,9 +191,8 @@ class Pusher:
         self.active = False
         # message id -> {"reminded": n, "next": datetime}
         self.schedule: dict[int, dict] = {}
-        # receipt nonce -> when that push went out; unreceipted push times
+        # receipt nonce -> when that push went out, for every unreceipted push
         self.receipts: dict[str, datetime] = {}
-        self.unreceipted: list[datetime] = []
         self.notices: list[str] = []
         self.pointed: dict[str, int] = {}  # name held before -> newest id told
         self.facts: dict = {}
@@ -251,12 +250,11 @@ class Pusher:
             pushed = self.receipts.get(nonce)
             if pushed is None:
                 return False
-            self.unreceipted = [t for t in self.unreceipted if t > pushed]
             # Spent, along with every earlier nonce: each receipt counts once.
             self.receipts = {n: t for n, t in self.receipts.items() if t > pushed}
             previous = self.facts.get("last_receipted_push_at")
             self.facts["last_receipted_push_at"] = max(filter(None, (previous, pushed)))
-            self.facts["oldest_unreceipted_at"] = min(self.unreceipted, default=None)
+            self.facts["oldest_unreceipted_at"] = min(self.receipts.values(), default=None)
             snapshot = self._snapshot()
         self._write(snapshot)
         return True
@@ -362,7 +360,6 @@ class Pusher:
             entry["reminded"] += 1
         with self._lock:
             self.receipts[nonce] = now
-            self.unreceipted.append(now)
             self.facts["last_push_at"] = now
             if not self.facts.get("oldest_unreceipted_at"):
                 self.facts["oldest_unreceipted_at"] = now
@@ -386,13 +383,11 @@ class Pusher:
                 entry["next"] = now
         with self._lock:
             self.receipts.pop(nonce, None)
-            with contextlib.suppress(ValueError):
-                self.unreceipted.remove(now)
-            self.facts["oldest_unreceipted_at"] = min(self.unreceipted, default=None)
+            self.facts["oldest_unreceipted_at"] = min(self.receipts.values(), default=None)
             # Every push actually written is either still unreceipted or
             # covered by the last receipt, so the latest of those is the last
             # real push - not this one.
-            written = [*self.unreceipted, self.facts.get("last_receipted_push_at")]
+            written = [*self.receipts.values(), self.facts.get("last_receipted_push_at")]
             self.facts["last_push_at"] = max(filter(None, written), default=None)
             snapshot = self._snapshot()
         self._write(snapshot)

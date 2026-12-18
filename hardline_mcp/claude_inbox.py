@@ -149,8 +149,7 @@ class ClaudeInboxWake(announce.Announcer):
     client = CLIENT
     transport = "inbox"
 
-    def notice(self, nonce: str) -> str:
-        return notice(nonce)
+    notice = staticmethod(notice)
 
     # A timed-out write: (its text, its thread, the list its outcome lands in).
     _late: Optional[tuple[str, threading.Thread, list]] = None

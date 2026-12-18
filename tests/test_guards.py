@@ -6,8 +6,6 @@ catalog case beside it (tests/mutations/) is the removal.
 
 from datetime import datetime, timezone
 
-import pytest
-
 from hardline_mcp import channel, procid, watch
 from test_announce_batch import mail, wake  # noqa: F401 - fixture
 from test_channel import LANE, store  # noqa: F401 - fixture
