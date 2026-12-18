@@ -1,0 +1,8 @@
+{
+  "file": "tests/test_mutation_catalog.py",
+  "before": "    found += [f\"{name}: {selector}\" for name, selector in parametrized if selector not in ids]\n",
+  "after": "    found += []\n",
+  "tests": [
+    "tests/test_mutation_catalog.py::test_the_checks_see_a_parameter_whose_id_changed"
+  ]
+}
