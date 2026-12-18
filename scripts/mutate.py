@@ -58,6 +58,10 @@ def _kill_tree(pid: int) -> None:
 def _test(root: Path, selectors: list[str], timeout: int = 120) -> tuple[int, dict, str]:
     report = root / "mutation-results.xml"
     report.unlink(missing_ok=True)
+    # Read by pytest, one per line (@file, pytest 8.2): the whole catalog's
+    # selectors overflow a Windows command line (WinError 206).
+    listed = root / "mutation-selectors.txt"
+    listed.write_text("".join(f"{s}\n" for s in selectors), encoding="utf-8")
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -69,7 +73,7 @@ def _test(root: Path, selectors: list[str], timeout: int = 120) -> tuple[int, di
             "no:cacheprovider",
             f"--rootdir={root}",  # junit class names follow the selectors' paths
             f"--junitxml={report}",
-            *selectors,
+            f"@{listed}",
         ],
         cwd=root,
         env={
