@@ -14,6 +14,7 @@ so tests run against a temp database with a controllable clock.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -47,11 +48,9 @@ def _resolve_db(db_path: Optional[Path]) -> Path:
 # than leaving "is this the new schema?" to be inferred from behaviour.
 SCHEMA_VERSION = 9  # 9: thread_names
 
-# Facts a serving process records about its own channel pushes; readers derive
-# the delivery state (see ``delivery``). Also created by ``delivery`` on use: a
-# store rebuilt by an older revision is populated, so a newer process will not
-# re-run its initializer on it.
-PUSH_DELIVERY_TABLE = """
+_SCHEMA = """
+-- Facts a serving process records about its own channel pushes; readers derive
+-- the delivery state (see delivery.py).
 CREATE TABLE IF NOT EXISTS push_delivery (
     pid                    INTEGER NOT NULL,
     process_key            TEXT NOT NULL,
@@ -61,13 +60,11 @@ CREATE TABLE IF NOT EXISTS push_delivery (
     oldest_unreceipted_at  TEXT,
     PRIMARY KEY (pid, process_key)
 );
-"""
 
-# Which way each Codex notice went (``codex_queue``), by the process that sent
-# it: its own totals, rewritten whole. A table of its own because older
-# revisions write ``push_delivery`` with positional values, which a column added
-# there would break in every one of them. Created on use too.
-CODEX_ROUTES_TABLE = """
+-- Which way each Codex notice went (codex_queue.py), by the process that sent
+-- it: its own totals, rewritten whole. A table of its own because older
+-- revisions write push_delivery with positional values, which a column added
+-- there would break in every one of them.
 CREATE TABLE IF NOT EXISTS codex_routes (
     pid               INTEGER NOT NULL,
     process_key       TEXT NOT NULL,
@@ -78,12 +75,9 @@ CREATE TABLE IF NOT EXISTS codex_routes (
     ambiguous         INTEGER,
     PRIMARY KEY (pid, process_key)
 );
-"""
 
-# Which conversation last held each claimed name: advice for that conversation
-# after a restart, never ownership (see ``hints``). Created on use too, like
-# push_delivery.
-LANE_HINTS_TABLE = """
+-- Which conversation last held each claimed name: advice for that conversation
+-- after a restart, never ownership (see hints.py).
 CREATE TABLE IF NOT EXISTS lane_hints (
     recipient    TEXT PRIMARY KEY,
     conversation TEXT NOT NULL,
@@ -91,51 +85,41 @@ CREATE TABLE IF NOT EXISTS lane_hints (
     held_at      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS lane_hints_conversation_idx ON lane_hints (conversation);
-"""
 
-# Which process acknowledged each message, written in the transaction that
-# acknowledged it. A name is not a recipient (docs/architecture.md, "Stable
-# instance addresses"), so this is the fact that shows mail read by a different
-# instance than the one it was meant for: a job's notice is meant for the
-# process that dispatched it (`jobs.owner_pid`/`owner_key`, the notice names
-# the job). `conversation` is the Claude conversation the acking server was
-# started for: a correlation, not an identity. No row for an acked message
-# means an older revision acked it: unknown, never "the right one".
-# A table of its own, created on use inside the acking transaction, so a store
-# an older revision rebuilt gains it without a migration, and no `messages`
-# write ever names a column that store lacks.
-MESSAGE_ACKS_TABLE = """
+-- Which process acknowledged each message, written in the transaction that
+-- acknowledged it. A name is not a recipient (docs/architecture.md, "Stable
+-- instance addresses"), so this is the fact that shows mail read by a different
+-- instance than the one it was meant for: a job's notice is meant for the
+-- process that dispatched it (jobs.owner_pid/owner_key, the notice names the
+-- job). conversation is the Claude conversation the acking server was started
+-- for: a correlation, not an identity. No row for an acked message means an
+-- older revision acked it: unknown, never "the right one".
 CREATE TABLE IF NOT EXISTS message_acks (
     message_id   INTEGER PRIMARY KEY,
     pid          INTEGER NOT NULL,
     process_key  TEXT,
     conversation TEXT
 );
-"""
 
-# The code revision each registered server was spawned from: its HEAD at
-# import (server._code_revision), so a dirty tree reads as its HEAD. Keyed by
-# the process's identity, not stored on its lane rows, where an older revision
-# updating a reused pid's row would inherit a newer process's revision. Lives
-# as long as the process's registry rows (sessions._prune_dead), created on use.
-PROCESS_REVISIONS_TABLE = """
+-- The code revision each registered server was spawned from: its HEAD at
+-- import (server._code_revision), so a dirty tree reads as its HEAD. Keyed by
+-- the process's identity, not stored on its lane rows, where an older revision
+-- updating a reused pid's row would inherit a newer process's revision. Lives
+-- as long as the process's registry rows (sessions._prune_dead).
 CREATE TABLE IF NOT EXISTS process_revisions (
     pid         INTEGER NOT NULL,
     process_key TEXT NOT NULL,
     revision    TEXT NOT NULL,
     PRIMARY KEY (pid, process_key)
 );
-"""
 
-# Which Codex thread each claimed name belongs to, so that thread's next server
-# claims it again (sessions.restore; docs/session-continuity.md, "A Codex
-# thread's names"). One row per name: the last attributed grant of it. `seq`
-# is the name's place in the thread's list; (pid, process_key) is the server
-# that last held it there, whose death makes it restorable. Written only by an
-# attributed claim, a restoration, a release or a dismissal, never by an
-# automatic grant; never pruned. Two statements, so a writer can create both
-# inside its transaction (`conn.execute` runs one at a time). Created on use too.
-THREAD_NAMES_TABLE = """
+-- Which Codex thread each claimed name belongs to, so that thread's next server
+-- claims it again (sessions.restore; docs/session-continuity.md, "A Codex
+-- thread's names"). One row per name: the last attributed grant of it. seq is
+-- the name's place in the thread's list; (pid, process_key) is the server that
+-- last held it there, whose death makes it restorable. Written only by an
+-- attributed claim, a restoration, a release or a dismissal, never by an
+-- automatic grant; never pruned.
 CREATE TABLE IF NOT EXISTS thread_names (
     lane        TEXT PRIMARY KEY,
     thread      TEXT NOT NULL,
@@ -143,19 +127,9 @@ CREATE TABLE IF NOT EXISTS thread_names (
     pid         INTEGER NOT NULL,
     process_key TEXT NOT NULL,
     bound_at    TEXT NOT NULL
-)"""
-THREAD_NAMES_INDEX = (
-    "CREATE INDEX IF NOT EXISTS thread_names_by_thread ON thread_names (thread, seq)"
-)
+);
+CREATE INDEX IF NOT EXISTS thread_names_by_thread ON thread_names (thread, seq);
 
-_SCHEMA = (
-    PUSH_DELIVERY_TABLE
-    + CODEX_ROUTES_TABLE
-    + LANE_HINTS_TABLE
-    + MESSAGE_ACKS_TABLE
-    + PROCESS_REVISIONS_TABLE
-    + THREAD_NAMES_TABLE + ";\n" + THREAD_NAMES_INDEX + ";\n"
-) + """
 CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     sender     TEXT NOT NULL,
@@ -320,17 +294,6 @@ def _bounded(limit, default: int, ceiling: int) -> int:
     return max(1, min(limit, ceiling))
 
 
-def _rows_or_empty(conn: sqlite3.Connection, sql: str, *params) -> list:
-    """A read of a table created on first use: no rows in a store that has
-    never written one (or an older revision rebuilt), any other error raised."""
-    try:
-        return conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
-        return []
-
-
 # Columns added to an EXISTING table after it first shipped. CREATE TABLE IF
 # NOT EXISTS cannot add them, so a store created by an earlier version keeps
 # the old shape and every write naming the new column fails.
@@ -339,18 +302,18 @@ _ADDED_COLUMNS = {
     "agent_sessions": {"host_pid": "INTEGER", "host_key": "TEXT"},
 }
 
-# Names every one of those columns and reads no row: preparing it fails with
-# "no such column" or "no such table" on a store that lacks one. Asked per
-# connection because initialization is cached per process: a store deleted and
-# rebuilt by an older revision is populated, so the cache skips it, and every
-# write naming a column it lacks failed for the rest of the process (#67).
-# Columns, not a version number: revisions on different branches share
-# numbers, and what writes need is the columns.
-_ADDED_COLUMNS_PROBE = (
+# Names every table of the schema and every column added since, and reads no
+# row: preparing it fails with "no such table" or "no such column" on a store
+# that lacks one. Asked per connection because initialization is cached per
+# process: a store deleted and rebuilt by an older revision is populated, so the
+# cache skips it, and everything naming what it lacks failed for the rest of the
+# process (#67). Names, not a version number: revisions on different branches
+# share numbers, and what the code needs is the tables and columns.
+_SHAPE_PROBE = (
     "SELECT "
     + ", ".join(f"{table}.{name}" for table, columns in _ADDED_COLUMNS.items() for name in columns)
     + " FROM "
-    + ", ".join(_ADDED_COLUMNS)
+    + ", ".join(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", _SCHEMA))
     + " WHERE 0"
 )
 
@@ -411,7 +374,7 @@ def _ensure_initialized(db_path: Path) -> None:
         # cached process's life. A real store is never zero bytes.
         #
         # A file SWAPPED for a populated one, say rebuilt by an older revision,
-        # is caught by ``_connect``'s column check instead.
+        # is caught by ``_connect``'s shape check instead.
         try:
             if db_path.stat().st_size > 0:
                 return
@@ -456,21 +419,24 @@ def _ensure_initialized(db_path: Path) -> None:
         _initialized_paths.add(key)
 
 
-def _connect(db_path: Path) -> sqlite3.Connection:
-    """Open a connection for a single operation. Schema + WAL are established
-    once by ``_ensure_initialized``; ``busy_timeout`` makes concurrent writers
-    wait for the single WAL write lock rather than fail on a momentary lock.
+def _connect(db_path: Optional[Path]) -> sqlite3.Connection:
+    """Open a connection to ``_resolve_db(db_path)`` for a single operation.
+    Schema + WAL are established once by ``_ensure_initialized``;
+    ``busy_timeout`` makes concurrent writers wait for the single WAL write
+    lock rather than fail on a momentary lock.
 
-    A store missing columns this code writes is initialized again, once; one
-    that still lacks them is an error here, not a failure at some later write.
+    A store missing a table or column of this code's is initialized again,
+    once, so no caller has to expect one; a store that still lacks it is an
+    error here, not a failure at some later use.
     """
+    db_path = _resolve_db(db_path)
     for _ in range(2):
         _ensure_initialized(db_path)
         conn = sqlite3.connect(str(db_path), timeout=10.0)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout=10000")
-            conn.execute(_ADDED_COLUMNS_PROBE)
+            conn.execute(_SHAPE_PROBE)
             return conn
         except sqlite3.OperationalError as exc:
             conn.close()
@@ -481,7 +447,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
             conn.close()
             raise
         _initialized_paths.discard(str(db_path))
-    raise sqlite3.OperationalError(f"{db_path} still lacks a column it needs: {missing}")
+    raise sqlite3.OperationalError(f"{db_path} still lacks what it needs: {missing}")
 
 
 def _lanes(owned: LaneSpec) -> tuple[str, ...]:
@@ -555,7 +521,6 @@ def _record_acks(
     conn: sqlite3.Connection, ids: Iterable[int], conversation: Optional[str]
 ) -> None:
     """This process acked ``ids``, in the transaction ``conn`` holds open."""
-    conn.execute(MESSAGE_ACKS_TABLE)
     pid, key = current_identity()
     conn.executemany(
         "INSERT OR REPLACE INTO message_acks (message_id, pid, process_key, conversation)"
@@ -588,7 +553,6 @@ def send(
     Returns ``{"message_id", "created_at"}``. Delivery/push is a separate
     concern (see adapters + the server's ``deliver`` flag); this only records.
     """
-    db_path = _resolve_db(db_path)
     created = _iso(now_fn())
     with closing(_connect(db_path)) as conn:
         with conn:  # transaction: commit on success, rollback on error
@@ -662,7 +626,6 @@ def read_batch(
     Nothing is destroyed: ``history`` ignores ``acked_at`` and remains the
     recovery path for anything consumed.
     """
-    db_path = _resolve_db(db_path)
     agents = [agent] if isinstance(agent, str) else list(agent)
     if not agents:
         return [], 0, False
@@ -801,28 +764,19 @@ def recipients(*, db_path: Optional[Path] = None) -> list[dict]:
     name for a while before learning its mailbox identity was ``hermes``.
     Reporting the names in use turns that guess into a lookup.
     """
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
+        # The newest by id: MAX(created_at) is in no index, so it read every message.
         rows = conn.execute(
-            "SELECT recipient, COUNT(*) AS total,"
-            " SUM(CASE WHEN acked_at IS NULL THEN 1 ELSE 0 END) AS unread,"
-            " MAX(created_at) AS newest"
-            " FROM messages GROUP BY recipient ORDER BY recipient"
+            "SELECT g.recipient, g.total, g.unread, m.created_at AS newest FROM"
+            " (SELECT recipient, COUNT(*) AS total, SUM(acked_at IS NULL) AS unread,"
+            " MAX(id) AS last FROM messages GROUP BY recipient) g"
+            " JOIN messages m ON m.id = g.last ORDER BY g.recipient"
         ).fetchall()
-        return [
-            {
-                "recipient": r["recipient"],
-                "total": r["total"],
-                "unread": r["unread"] or 0,
-                "newest": r["newest"],
-            }
-            for r in rows
-        ]
+    return [dict(r) for r in rows]
 
 
 def senders(*, db_path: Optional[Path] = None) -> list[str]:
     """Distinct sender names the mailbox has seen."""
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
         return [
             r[0]
@@ -838,42 +792,23 @@ def peek(message_id: int, *, db_path: Optional[Path] = None) -> Optional[dict]:
     ``acked_by`` is None while unread, and for an ack nothing recorded (an
     older revision's).
 
-    One read transaction, so the ack, its acker and whether the table exists
-    at all come from one snapshot: deciding that from a failed query and
-    reading again let an ack committed in between read as unrecorded. A store
-    an older revision rebuilt has no table until current code acks in it, and
-    a read does not create it."""
-    db_path = _resolve_db(db_path)
+    One statement, so the ack and its acker come from one snapshot."""
     with closing(_connect(db_path)) as conn:
-        conn.execute("BEGIN")
-        try:
-            recorded = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message_acks'"
-            ).fetchone()
-            row = conn.execute(
-                "SELECT m.*, a.pid AS by_pid, a.process_key AS by_key,"
-                " a.conversation AS by_conversation"
-                " FROM messages m LEFT JOIN message_acks a ON a.message_id = m.id"
-                " WHERE m.id = ?"
-                if recorded
-                else "SELECT * FROM messages WHERE id = ?",
-                (message_id,),
-            ).fetchone()
-        finally:
-            conn.rollback()
-        if row is None:
-            return None
-        acked = "by_pid" in row.keys() and row["by_pid"] is not None
-        return {
-            **_row_to_dict(row),
-            "acked_by": {
-                "pid": row["by_pid"],
-                "process_key": row["by_key"],
-                "conversation": row["by_conversation"],
-            }
-            if acked
-            else None,
-        }
+        row = conn.execute(
+            "SELECT m.*, a.pid AS by_pid, a.process_key AS by_key,"
+            " a.conversation AS by_conversation"
+            " FROM messages m LEFT JOIN message_acks a ON a.message_id = m.id"
+            " WHERE m.id = ?",
+            (message_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    acker = {
+        "pid": row["by_pid"],
+        "process_key": row["by_key"],
+        "conversation": row["by_conversation"],
+    }
+    return {**_row_to_dict(row), "acked_by": None if row["by_pid"] is None else acker}
 
 
 def ack(
@@ -906,7 +841,6 @@ def ack(
     been renamed still owns the lane it was addressed by beforehand, and mail
     already in flight to it must stay consumable.
     """
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
         with conn:
             if callable(owned):
@@ -964,7 +898,6 @@ def history(
     ever needs to be confidential, that is a different feature with a
     different threat model.
     """
-    db_path = _resolve_db(db_path)
     # Clamped for the same reason inbox is: this returns whole bodies, so an
     # unbounded limit is the identical context flood through another door.
     # SQLite also reads a negative LIMIT as "no limit", so -1 was unbounded.

@@ -8,8 +8,6 @@ conversation is still told, where it looks and when mail arrives.
 """
 
 import sqlite3
-import subprocess
-import sys
 
 import pytest
 
@@ -17,11 +15,6 @@ from hardline_mcp import adapters, announce, channel, hints, mailbox, server, se
 
 CONVERSATION = "1a2b3c4d-dead-beef-0000-000000000000"  # in_session's id
 OLD = "claude:fonts.0ld0ld00"
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 
 @pytest.fixture
@@ -131,22 +124,15 @@ async def test_a_read_mentions_only_names_with_mail_waiting(store, in_session):
 
 
 @pytest.mark.anyio
-async def test_a_name_held_or_awaited_again_is_no_longer_hinted(store, in_session):
+async def test_a_name_held_or_awaited_again_is_no_longer_hinted(store, in_session, child):
     await server.register_session(label="fonts.0ld0ld00")
     assert "previously_held" not in (await server.list_agents())["you"]
     _restart(OLD)
-    holder = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
-    )
-    try:
-        # A live holder, so list_agents' own fulfilment keeps the claim waiting.
-        sessions.register(agent="claude", lane=OLD, pid=holder.pid, db_path=store)
-        waiting = await server.register_session(label="fonts.0ld0ld00", wait=True)
-        assert waiting.get("status") == "pending"
-        assert "previously_held" not in (await server.list_agents())["you"]
-    finally:
-        holder.kill()
-        holder.wait()
+    # A live holder, so list_agents' own fulfilment keeps the claim waiting.
+    sessions.register(agent="claude", lane=OLD, pid=child.pid, db_path=store)
+    waiting = await server.register_session(label="fonts.0ld0ld00", wait=True)
+    assert waiting.get("status") == "pending"
+    assert "previously_held" not in (await server.list_agents())["you"]
 
 
 @pytest.mark.anyio

@@ -134,43 +134,6 @@ def test_an_ack_nothing_recorded_reads_unknown(tmp_path, monkeypatch):
     assert mailbox.peek(acked["message_id"], db_path=db)["acked_by"]["pid"] == 43
 
 
-def test_peek_reads_an_ack_and_its_acker_from_one_snapshot(tmp_path, monkeypatch):
-    """An ack committed between peek's look for the table and its read of the
-    message must not show up as an ack nobody recorded."""
-    import sqlite3
-
-    db = tmp_path / "mb.db"
-    sent = mailbox.send("codex", "hermes", "x", db_path=db)
-    raw = sqlite3.connect(str(db))
-    with raw:
-        raw.execute("DROP TABLE message_acks")
-
-    def ack_elsewhere():
-        with raw:
-            raw.execute(mailbox.MESSAGE_ACKS_TABLE)
-            raw.execute("UPDATE messages SET acked_at = 'now' WHERE id = ?", (sent["message_id"],))
-            raw.execute("INSERT INTO message_acks VALUES (?, 7, 'token-7', NULL)", (sent["message_id"],))
-
-    class Interleaved:
-        def __init__(self, conn):
-            self._conn = conn
-
-        def __getattr__(self, name):
-            return getattr(self._conn, name)
-
-        def execute(self, sql, *args):
-            cursor = self._conn.execute(sql, *args)
-            if "sqlite_master" in sql:
-                ack_elsewhere()
-            return cursor
-
-    connect = mailbox._connect
-    monkeypatch.setattr(mailbox, "_connect", lambda path: Interleaved(connect(path)))
-    got = mailbox.peek(sent["message_id"], db_path=db)
-    raw.close()
-    assert (got["acked_at"] is None) == (got["acked_by"] is None), got
-
-
 @pytest.mark.parametrize("consume", ["inbox", "ack"])
 def test_an_ack_and_its_record_commit_together(tmp_path, monkeypatch, consume):
     import sqlite3
@@ -367,6 +330,20 @@ def test_auto_ack_consumes_exactly_what_it_returned(tmp_path):
     )
     acked = {m["message_id"] for m in everything if m["acked_at"] is not None}
     assert acked == returned_ids  # not one row more
+
+
+def test_every_recipient_is_counted_and_dated_by_its_latest_message(tmp_path):
+    db = tmp_path / "mb.db"
+    now_fn = _clock(_T0)
+    sent = []
+    for to in ("codex:b", "codex:a", "codex:b"):
+        now_fn.tick(1)
+        sent.append(mailbox.send("claude", to, "x", db_path=db, now_fn=now_fn)["created_at"])
+    assert mailbox.ack(1, owned=["codex:b"], db_path=db, now_fn=now_fn)["ok"]
+    assert mailbox.recipients(db_path=db) == [
+        {"recipient": "codex:a", "total": 1, "unread": 1, "newest": sent[1]},
+        {"recipient": "codex:b", "total": 2, "unread": 1, "newest": sent[2]},
+    ]
 
 
 def test_auto_ack_does_not_touch_another_recipients_mail(tmp_path):

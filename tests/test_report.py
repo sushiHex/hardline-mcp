@@ -18,22 +18,12 @@ def _schema(db):
     return names
 
 
-@pytest.fixture
-def child():
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
-    )
-    yield proc.pid, procid.process_key(proc.pid)
-    proc.kill()
-    proc.wait()
-
-
-def test_revisions_are_counted_per_running_process(tmp_path, child):
+def test_revisions_are_counted_per_running_process(tmp_path, live):
     db = tmp_path / "mb.db"
     me = procid.current_identity()
     sessions.register(agent="codex", lanes=["codex:a", "codex:b"], db_path=db)
     sessions.record_revision("abc123", db_path=db)
-    pid, key = child
+    pid, key = live
     sessions.register(agent="codex", lane="codex:old", pid=pid, db_path=db)
     raw = sqlite3.connect(db)
     with raw:  # a dead registrant, and a stale revision for a reused pid
@@ -127,14 +117,14 @@ def test_an_ack_with_no_conversation_is_unrecorded_not_a_mismatch(tmp_path, monk
 
 
 def test_records_acting_on_a_pid_alone_are_counted_as_their_consumers_judge_them(
-    tmp_path, child
+    tmp_path, live
 ):
     """A registration counts once per process, by its own token or its host's,
     unless either is shown dead; a job's owner or child only while unfinished."""
     db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:mine", db_path=db)
     me = procid.current_identity()
-    pid, key = child
+    pid, key = live
     gone = 2147483646
     raw = sqlite3.connect(db)
     with raw:
@@ -198,14 +188,14 @@ def test_a_registry_missing_a_column_reads_unavailable_even_when_empty(tmp_path)
     assert "no such column: process_key" in str(report.report(db)["processes"])
 
 
-def test_probes_run_once_per_identity_after_the_snapshot_closes(tmp_path, monkeypatch, child):
+def test_probes_run_once_per_identity_after_the_snapshot_closes(tmp_path, monkeypatch, live):
     """This process is a server, the host of both servers and a legacy writer:
     probed once. And no connection of the report's is open while it probes."""
     db = tmp_path / "mb.db"
     me = procid.current_identity()
     host = {"host_pid": me[0], "host_key": me[1]}
     sessions.register(agent="codex", lane="codex:a", **host, db_path=db)
-    sessions.register(agent="codex", lane="codex:b", pid=child[0], **host, db_path=db)
+    sessions.register(agent="codex", lane="codex:b", pid=live[0], **host, db_path=db)
     raw = sqlite3.connect(db)
     with raw:
         raw.execute("CREATE TABLE sessions (pid INTEGER, lane TEXT, process_key TEXT)")
@@ -233,7 +223,7 @@ def test_probes_run_once_per_identity_after_the_snapshot_closes(tmp_path, monkey
     monkeypatch.setattr(report.sqlite3, "connect", tracked)
     monkeypatch.setattr(report, "instance_state", probe)
     report.report(db)
-    assert opened and set(probed) == {me, child} and set(probed.values()) == {1}
+    assert opened and set(probed) == {me, live} and set(probed.values()) == {1}
 
 
 def test_the_audit_never_writes(tmp_path):

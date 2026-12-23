@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        if _state(r, probe) == DEAD\n",
+  "after": "        if _state(r) == DEAD\n",
+  "tests": [
+    "tests/test_sessions.py::test_a_listing_probes_a_process_once_a_pass_however_many_lanes_it_holds"
+  ]
+}

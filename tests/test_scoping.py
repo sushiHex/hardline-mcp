@@ -10,7 +10,7 @@ from contextlib import closing
 
 from hardline_mcp import bindings, delivery, jobs, mailbox, procid, sessions
 from test_codex_queue import OTHER, THREAD
-from test_thread_names import GONE, bind, live, me, rows, store  # noqa: F401 - fixtures
+from test_thread_names import GONE, bind, me, rows, store  # noqa: F401 - fixtures
 
 
 def test_a_dismissal_leaves_another_threads_binding_of_the_same_name(store):
@@ -22,8 +22,8 @@ def test_a_dismissal_leaves_another_threads_binding_of_the_same_name(store):
 
 
 def _page(store, **kw):
-    with closing(sqlite3.connect(store)) as raw:
-        got = bindings.page(raw, thread=THREAD, prefix="codex:", limit=10, **kw)
+    with closing(mailbox._connect(store)) as conn:
+        got = bindings.page(conn, thread=THREAD, prefix="codex:", limit=10, **kw)
     return [r["lane"] for r in got]
 
 

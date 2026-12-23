@@ -11,7 +11,7 @@ import json
 import pytest
 
 from hardline_mcp import adapters, server
-from test_github_forwarding import async_store  # noqa: F401 - fixture
+from test_server import async_store  # noqa: F401 - fixture
 
 
 def _catalog(*entries):

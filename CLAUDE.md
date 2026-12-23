@@ -256,8 +256,9 @@ another process can build the correct table in that window and have it
 destroyed. Give the new shape a new table name and let the old one rot. That is
 why the session table is `agent_sessions`. A nullable column may be added
 instead, through `mailbox._ADDED_COLUMNS` only: initialization adds it, and
-`_connect` checks for it on every connection, because a store an older revision
-rebuilt lacks it while this process's initialization is cached (#67). Only
+`_connect` checks every connection for it, as for every table, because a store
+an older revision rebuilt lacks it while this process's initialization is cached
+(#67). So no caller creates a table or expects one to be missing. Only
 for a table that every running revision writes with named columns: an older
 positional `INSERT ... VALUES (?, ?, ...)` fails in every server still running
 it the moment a column is added. `push_delivery`, `lane_hints` and

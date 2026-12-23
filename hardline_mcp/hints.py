@@ -25,22 +25,16 @@ its own hint and never a newer one.
 
 from __future__ import annotations
 
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
-from .mailbox import LANE_HINTS_TABLE, _connect, _default_now, _iso, _resolve_db, _rows_or_empty
+from .mailbox import _connect, _default_now, _iso
 
 # A conversation claims few names; the cap only stops one that renames itself
 # endlessly from growing the table. Losing an old hint loses a suggestion.
 PER_CONVERSATION = 16
 ROWS = 1024
-
-
-def _ensure(conn: sqlite3.Connection) -> None:
-    # executescript commits first: call before a transaction, never inside one.
-    conn.executescript(LANE_HINTS_TABLE)
 
 
 def record(
@@ -50,12 +44,13 @@ def record(
     A grant hardline cannot attribute to a conversation (``None``: a Codex or
     Hermes claimant, a lane granted automatically) only clears the old hint:
     the name has moved on, whoever holds it now."""
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    with closing(_connect(db_path)) as conn:
         # Look before reserving the writer: clearing runs on every automatic
         # registration, and there is almost never anything to clear.
-        if not conversation and not _rows_or_empty(conn, "SELECT 1 FROM lane_hints WHERE recipient = ?", lane):
+        if not conversation and not conn.execute(
+            "SELECT 1 FROM lane_hints WHERE recipient = ?", (lane,)
+        ).fetchone():
             return
-        _ensure(conn)
         with conn:
             conn.execute("DELETE FROM lane_hints WHERE recipient = ?", (lane,))
             if not conversation:
@@ -94,8 +89,7 @@ def forget(
     """
     if not conversation:
         return False
-    with closing(_connect(_resolve_db(db_path))) as conn:
-        _ensure(conn)
+    with closing(_connect(db_path)) as conn:
         with conn:
             cursor = conn.execute(
                 "DELETE FROM lane_hints WHERE recipient = ? AND conversation = ?"
@@ -109,8 +103,8 @@ def held_before(conversation: Optional[str], *, db_path: Optional[Path] = None) 
     """The names ``conversation`` last held, oldest first."""
     if not conversation:
         return []
-    with closing(_connect(_resolve_db(db_path))) as conn:
-        rows = _rows_or_empty(
-            conn, "SELECT recipient FROM lane_hints WHERE conversation = ? ORDER BY rowid", conversation
-        )
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT recipient FROM lane_hints WHERE conversation = ? ORDER BY rowid", (conversation,)
+        ).fetchall()
     return [r[0] for r in rows]

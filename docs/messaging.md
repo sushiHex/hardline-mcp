@@ -225,8 +225,8 @@ changing concurrency or timeout budgets.
 A Codex or Claude run that exits nonzero reports the agent's own account when
 its stream has one: Codex's `turn.failed`, or Claude's `result` event (a model
 Claude Code refuses to serve, say). The run's error, `exit N` plus any stderr,
-is then kept as `process_error`, and an answer Claude produced as
-`partial_reply`. Output with no such event comes back as a bounded
+is then kept as `process_error`. An answer the agent had finished is
+`partial_reply`, under the run's own error. Output with no such event comes back as a bounded
 `raw_excerpt`, never inside `error`. `stdin_shortfall` says the child did not
 take all of its input.
 

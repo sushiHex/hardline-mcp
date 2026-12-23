@@ -22,18 +22,11 @@ OTHER = "01a11615-8a45-7d40-a4d2-000000000002"
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 def lane(monkeypatch, tmp_path, spawned_by_codex):
     monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     lane = f"codex:{spawned_by_codex}"
     assert server._announce_self() == lane
-    yield lane
-    announce.install()
-    channel._pusher = None
+    return lane
 
 
 class Queue:
@@ -522,18 +515,15 @@ async def test_a_receipt_counts_even_when_the_read_fails(monkeypatch):
     good: later reads do not repeat the nonce."""
     wake = _armed(monkeypatch, [{"id": 1, "recipient": "codex:a"}], ["codex:a"])
     announce.install(wake)
-    try:
-        _, nonce, _ = wake.poll()
+    _, nonce, _ = wake.poll()
 
-        def store_error(*a, **k):
-            raise OSError("database is locked")
+    def store_error(*a, **k):
+        raise OSError("database is locked")
 
-        monkeypatch.setattr(server, "_consume", store_error)
-        with pytest.raises(OSError):
-            await server.inbox(agent="codex", auto_ack=False, receipt=nonce)
-        assert wake.outstanding is None, "the receipt was accepted before the read"
-    finally:
-        announce.install()
+    monkeypatch.setattr(server, "_consume", store_error)
+    with pytest.raises(OSError):
+        await server.inbox(agent="codex", auto_ack=False, receipt=nonce)
+    assert wake.outstanding is None, "the receipt was accepted before the read"
 
 
 def test_facts_wait_for_a_process_identity_rather_than_being_dropped(monkeypatch):

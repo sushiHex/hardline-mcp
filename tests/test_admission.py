@@ -44,7 +44,7 @@ def test_concurrent_admission_bounds_running_and_queued(monkeypatch, tmp_path):
             assert sum(r.get("accepted", False) for r in receipts) == 3
             assert running.acquire(timeout=5) and running.acquire(timeout=5)
             assert not running.acquire(blocking=False)
-            rows = jobs.listing()
+            rows = jobs.listing_with_counts()[0]
             assert sorted(row["state"] for row in rows) == [
                 "queued",
                 "running",
@@ -54,7 +54,7 @@ def test_concurrent_admission_bounds_running_and_queued(monkeypatch, tmp_path):
             assert all(r["retryable"] and "job_id" not in r for r in refused)
         finally:
             release.set()
-    assert all(row["state"] == "completed" for row in jobs.listing())
+    assert all(row["state"] == "completed" for row in jobs.listing_with_counts()[0])
 
 
 @pytest.mark.parametrize(
@@ -77,7 +77,7 @@ def test_invalid_request_is_rejected_before_admission(monkeypatch, tmp_path, opt
     result = dispatch(**options)
     assert result["accepted"] is False
     assert "capacity" not in result["error"]
-    assert jobs.listing() == []
+    assert jobs.listing_with_counts()[0] == []
 
 
 def test_receipt_reports_queued_without_waiting_and_completion_releases_slot(

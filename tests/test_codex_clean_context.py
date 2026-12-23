@@ -17,7 +17,8 @@ import pytest
 from hardline_mcp import adapters, server
 from test_adapters import _codex_reply, _link, _pin
 from test_codex_agents_md import _refused
-from test_github_forwarding import _recorder, async_store  # noqa: F401 - fixture
+from test_github_forwarding import _recorder
+from test_server import async_store  # noqa: F401 - fixture
 
 
 @pytest.fixture

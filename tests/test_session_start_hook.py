@@ -17,11 +17,6 @@ from test_codex_queue import OTHER, THREAD, Queue, codex, lane, meta  # noqa: F4
 from test_thread_names import bind, ctx_of, store  # noqa: F401 (fixture)
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 def hook_meta(thread=THREAD):
     """What Codex's hook MCP executor sends: the thread, and no turn."""
     return {"threadId": thread, "progressToken": 1}

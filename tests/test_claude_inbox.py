@@ -19,11 +19,6 @@ from test_channel import LANE, is_push, serving, store  # noqa: F401 - fixture
 INBOX = claude_inbox.Inbox(r"\\.\pipe\LOCAL\cc-msg-test", "t" * 64)
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 class Posts:
     """Stands in for the inbox; records what would have been posted."""
 

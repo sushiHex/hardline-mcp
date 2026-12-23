@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/sessions.py",
-  "before": "                    if lane in rank:\n",
-  "after": "                    if False:\n",
+  "before": "                rerank(conn, pid=pid, key=key, order=requested)\n",
+  "after": "                rerank(conn, pid=pid, key=key, order=accepted)\n",
   "tests": [
     "tests/test_sessions.py::test_a_refused_lane_keeps_its_place_without_being_granted"
   ]

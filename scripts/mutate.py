@@ -158,13 +158,13 @@ def _copy(source: Path, root: Path) -> Path:
 def _validate(source: Path, case: dict, texts: dict | None = None) -> None:
     """Raise ValueError if ``case`` cannot apply. ``texts`` caches file text
     across calls: the whole catalog names about 25 files."""
-    path = (source / case["file"]).resolve()
-    if source.resolve() not in path.parents:
-        raise ValueError("mutation target must stay inside the source copy")
-    texts = {} if texts is None else texts
-    if path not in texts:
-        texts[path] = path.read_text(encoding="utf-8")
-    if not case["before"] or texts[path].count(case["before"]) != 1:
+    texts, name = {} if texts is None else texts, case["file"]
+    if name not in texts:
+        path = (source / name).resolve()
+        if source.resolve() not in path.parents:
+            raise ValueError("mutation target must stay inside the source copy")
+        texts[name] = path.read_text(encoding="utf-8")
+    if not case["before"] or texts[name].count(case["before"]) != 1:
         raise ValueError("stale or ambiguous mutation anchor")
     if case["before"] == case["after"]:
         raise ValueError("mutation must change the source")

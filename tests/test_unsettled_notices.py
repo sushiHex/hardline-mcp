@@ -17,11 +17,6 @@ from test_channel import LANE
 from test_codex_queue import Queue, _armed, call, codex, lane, nonce_of  # noqa: F401 - fixture
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 class Clock:
     def __init__(self):
         self.t = 1000.0

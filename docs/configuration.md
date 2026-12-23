@@ -662,7 +662,9 @@ HARDLINE_CLAUDE_WEEKLY_RESERVE_PERCENT=5
 HARDLINE_QUOTA_ROUTER_TIMEOUT=30
 ```
 
-The collector is not included. Its snapshot must contain
+The collector is not included. On Windows, name an executable: a `.cmd` or
+`.bat` one is refused when an argument holds a character `cmd.exe` acts on, a
+parenthesis included. Its snapshot must contain
 `providers.{claude,chatgpt}.{status,weekly.remaining_percent}`. Missing,
 malformed, failed, or timed-out telemetry blocks routing instead of guessing.
 
@@ -681,4 +683,4 @@ The response's `routing` records non-default request options and whether an
 override applied; async jobs retain the same metadata. Authority is
 `caller_asserted`, not proof of owner approval. Invalid override attempts are
 recorded too, with overlong reasons bounded and truncation reported. The final
-locked check revalidates the request before launching.
+locked check reads the quota again before launching.

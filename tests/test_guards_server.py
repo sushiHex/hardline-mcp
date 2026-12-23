@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from hardline_mcp import server
-from test_server import _enable_quota_decision, anyio_backend  # noqa: F401 - fixtures
+from test_server import _enable_quota_decision
 
 
 @pytest.mark.anyio

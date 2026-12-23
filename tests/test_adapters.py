@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -833,6 +834,25 @@ def test_a_relocated_store_is_denied_where_it_resolves(monkeypatch, windows, sec
     assert _denies(access, [tmp_path / "rel" / "mb.db"])
 
 
+def test_a_job_running_at_exit_still_gets_its_denials(monkeypatch, windows, secret_home):
+    """The exit awaits a running job, which may only now reach its sandbox,
+    after the interpreter has stopped every pool from taking work."""
+    from concurrent.futures import thread
+
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("codex reply")))
+    adapters.ask_codex("summarize")
+    monkeypatch.setattr(thread, "_shutdown", True)
+    with pytest.raises(RuntimeError, match="after interpreter shutdown"):
+        thread.ThreadPoolExecutor(1).submit(int)
+    try:
+        out = adapters.ask_codex("summarize")
+    except RuntimeError as exc:
+        raise AssertionError("the exit failed a running job") from exc
+    assert out["ok"], out
+    first, last = (_access(call["cmd"]) for call in (calls[0], calls[-1]))
+    assert first and first == last
+
+
 def test_a_relocated_snapshot_store_is_denied(monkeypatch, windows, secret_home, tmp_path):
     """Stored GitHub snapshots hold other reviews' diffs, private repositories'
     included: moved out of ~/.cache/hardline-mcp, they are denied where they are."""
@@ -1607,36 +1627,43 @@ def test_quota_router_detaches_inherited_mcp_stdin(monkeypatch):
     endpoint even though it has not reached provider telemetry at all.
     """
     monkeypatch.setenv("HARDLINE_QUOTA_ROUTER_COMMAND_JSON", '["quota-router"]')
-    captured = {}
-
-    def fake_run(argv, **kwargs):
-        captured.update(argv=argv, kwargs=kwargs)
-        return _FakeCompleted(stdout='{"providers": {}}')
-
-    monkeypatch.setattr(adapters.subprocess, "run", fake_run)
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"providers": {}}'))
 
     assert adapters._fetch_subscription_quota() == {"providers": {}}
-    assert captured["argv"] == ["quota-router"]
-    assert captured["kwargs"]["stdin"] is subprocess.DEVNULL
-    assert captured["kwargs"]["close_fds"] is True
+    assert calls[0]["cmd"] == ["quota-router"]
+    assert calls[0]["kwargs"]["stdin"] is subprocess.DEVNULL
 
 
-def test_quota_router_output_is_decoded_as_utf8_not_the_locale_codepage(monkeypatch):
-    """Windows decodes text=True as cp1252, where 0x8d is undefined: a UTF-8
-    collector emitting U+014D would crash the decode. Name the encoding."""
-    monkeypatch.setenv("HARDLINE_QUOTA_ROUTER_COMMAND_JSON", '["quota-router"]')
-    raw = '{"providers": {"note": "ō"}}'.encode("utf-8")
-
-    def fake_run(argv, **kwargs):
-        try:
-            text = raw.decode(kwargs.get("encoding") or "cp1252", kwargs.get("errors", "strict"))
-        except UnicodeDecodeError as exc:
-            raise AssertionError(f"the collector's output was decoded wrongly: {exc}")
-        return _FakeCompleted(stdout=text)
-
-    monkeypatch.setattr(adapters.subprocess, "run", fake_run)
-
-    assert adapters._fetch_subscription_quota() == {"providers": {"note": "ō"}}
+def test_a_collector_stopped_at_its_limit_takes_what_it_started_with_it(monkeypatch, tmp_path):
+    """On Windows ``subprocess.run`` waits, past its timeout, for every process
+    still holding the output: here with the Claude dispatch lock held, for as
+    long as the collector's own child ran."""
+    log = tmp_path / "beats"
+    child = (
+        "import sys, time\n"
+        "with open(sys.argv[1], 'a', buffering=1) as log:\n"
+        "    for _ in range(900):\n"
+        "        print('beat', file=log); time.sleep(0.1)\n"
+        "    print('done', file=log)\n"
+    )
+    collector = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}, sys.argv[1]])\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setenv(
+        "HARDLINE_QUOTA_ROUTER_COMMAND_JSON",
+        json.dumps([sys.executable, "-c", collector, str(log)]),
+    )
+    for limit in (2, 10, 60):  # longer only if the child had not started yet
+        monkeypatch.setenv("HARDLINE_QUOTA_ROUTER_TIMEOUT", str(limit))
+        with pytest.raises(RuntimeError, match=f"timeout after {limit}"):
+            adapters._fetch_subscription_quota()
+        if log.exists():
+            break
+    beats = log.read_text()
+    time.sleep(0.5)
+    assert log.read_text() == beats and "done" not in beats, "the collector's child ran on"
 
 
 def test_ask_claude_redirects_to_chatgpt_when_it_has_more_weekly_quota(monkeypatch):
@@ -1922,7 +1949,7 @@ def test_run_timing_survives_the_jsonl_parse(monkeypatch):
     _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     codex = adapters.ask_codex("go", effort="high")
     assert isinstance(codex["elapsed_s"], float)
-    assert codex["timeout_s"] == adapters._CODEX_TIMEOUT_S
+    assert codex["timeout_s"] == adapters._STREAMING_TIMEOUT_S
 
 
 def test_structured_runs_are_watched_and_the_plain_one_is_not(monkeypatch):
@@ -2429,22 +2456,47 @@ def test_failed_claude_job_reports_the_error_its_stream_gave(monkeypatch):
     assert out["actual_model"] == "fable-5.1"
 
 
-def test_nonzero_exit_with_a_clean_result_is_still_a_failure(monkeypatch):
-    """A result event that is not an error must not turn a nonzero exit into
-    ok: True. The reply Claude produced is kept, but as partial_reply."""
-    stdout = _claude_stream(
-        {"type": "system", "subtype": "init", "model": "m"},
-        {"type": "result", "subtype": "success", "is_error": False, "result": "done"},
-    )
+_DONE = pytest.mark.parametrize(
+    "agent, stdout",
+    [
+        ("claude", _claude_stream(
+            {"type": "system", "subtype": "init", "model": "m"},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "done"},
+        )),
+        ("codex", _codex_reply("done")),
+    ],
+    ids=["claude", "codex"],
+)
+
+
+@_DONE
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_parsed_result_says_a_cancel_could_not_reach_its_child(monkeypatch, agent, stdout, code):
+    """The run said so, and the parsed result that replaced it did not."""
+    _capture_run(monkeypatch, _FakeCompleted(stdout=stdout, returncode=code))
+
+    def unrecorded(pid):
+        raise RuntimeError("database is locked")
+
+    out = getattr(adapters, f"ask_{agent}")("review", effort="high", on_spawn=unrecorded)
+    assert out["ok"] is (code == 0)
+    assert out.get("child_recorded") is False
+    assert "could not have reached it" in out.get("warning", "")
+
+
+@_DONE
+def test_nonzero_exit_with_a_clean_result_is_still_a_failure(monkeypatch, agent, stdout):
+    """A completed turn must not turn a nonzero exit into ok: True. The reply
+    the agent produced is kept, but as partial_reply."""
     _capture_run(
         monkeypatch, _FakeCompleted(stdout=stdout, stderr="late crash", returncode=3)
     )
 
-    out = adapters.ask_claude("review", effort="high")
+    out = getattr(adapters, f"ask_{agent}")("review", effort="high")
 
     assert out["ok"] is False
     assert "reply" not in out
-    assert out["partial_reply"] == "done"
+    assert out.get("partial_reply") == "done"
     assert out["exit_code"] == 3
     assert "exit 3" in out["error"]
 
