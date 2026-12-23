@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "<MultipleInstancesPolicy>IgnoreNew<",
+  "after": "<MultipleInstancesPolicy>Parallel<",
+  "tests": [
+    "tests/test_bridge.py::test_the_task_is_offered_again_every_minute_and_never_twice"
+  ]
+}

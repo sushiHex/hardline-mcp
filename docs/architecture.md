@@ -6,8 +6,8 @@ decisions behind the current [messaging and job contracts](messaging.md).
 
 ## The process model, which explains most of the rest
 
-There is no daemon. Every agent session spawns its **own** hardline server over
-stdio, so on a working machine ~20 of them run at once against a single SQLite
+There is no daemon that hardline depends on. Every agent session has its **own** hardline server over
+stdio (behind [the Codex bridge](codex-bridge.md), the bridge spawns it on the session's behalf), so on a working machine ~20 of them run at once against a single SQLite
 file, coordinating only through that file.
 
 Two consequences that shape everything:
