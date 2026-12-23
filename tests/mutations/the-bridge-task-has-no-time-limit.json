@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+  "after": "<ExecutionTimeLimit>PT72H</ExecutionTimeLimit>",
+  "tests": [
+    "tests/test_bridge.py::test_the_task_is_offered_again_every_minute_and_never_twice"
+  ]
+}

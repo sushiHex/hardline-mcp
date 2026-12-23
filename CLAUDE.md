@@ -35,10 +35,15 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
   built on the same read-only snapshot idea as `report.py`. It selects metadata
   only (`length(body)`, never a body, request, result or cwd) and refuses a
   foreign Host or Origin; keep both properties when adding a panel.
-- `cli.py` picks the subcommand (serve / `watch` / `watch-codex` / `report` / `dash`) *before*
+- `bridge.py` is `hardline-mcp bridge`: a loopback HTTP front that gives each Codex
+  connection its own stdio server as a worker, because Codex recovers an HTTP
+  server and never a stdio one. The worker is told its identity (`_session_anchor`)
+  rather than deriving it. See `docs/codex-bridge.md`.
+- `cli.py` picks the subcommand (serve / `watch` / `watch-codex` / `report` / `dash` / `bridge`) *before*
   importing anything heavy, so the watchers never load `mcp` or `websockets`
   unless they need them.
-- `server.py` is **the only module that imports `mcp`**. Everything else is pure
+- `server.py` is **the only module that imports `mcp`**, but for `bridge.py`, which
+  imports its transports when it serves. Everything else is pure
   logic that takes an injectable `db_path`/`now_fn`, so tests can drive it
   directly. Every tool is `async def` and runs its blocking body through
   `_in_thread` (`anyio.to_thread`). A sync tool would block the event loop,

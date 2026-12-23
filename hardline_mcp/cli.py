@@ -6,7 +6,8 @@ import importlib
 import sys
 
 # command -> module whose main(argv) runs it, imported only when chosen
-_COMMANDS = {"watch": "watch", "watch-codex": "wake_codex", "report": "report", "dash": "dash"}
+_COMMANDS = {"bridge": "bridge", "watch": "watch", "watch-codex": "wake_codex", "report": "report",
+             "dash": "dash"}
 
 
 def main(argv: list[str] | None = None) -> None:

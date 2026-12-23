@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "        if not hmac.compare_digest(headers.get(b\"authorization\", b\"\"), expected):\n",
+  "after": "        if False:\n",
+  "tests": [
+    "tests/test_bridge.py::test_only_a_token_holder_naming_a_session_gets_through"
+  ]
+}

@@ -9,11 +9,12 @@ from hardline_mcp import cli
 
 @pytest.mark.parametrize(
     "command,module",
-    [("watch", "watch"), ("watch-codex", "wake_codex"), ("report", "report"), ("dash", "dash")],
+    [("watch", "watch"), ("watch-codex", "wake_codex"), ("report", "report"), ("dash", "dash"),
+     ("bridge", "bridge")],
 )
 def test_each_subcommand_reaches_its_own_module(monkeypatch, command, module):
     reached = []
-    for name in ("watch", "wake_codex", "report", "dash"):
+    for name in ("watch", "wake_codex", "report", "dash", "bridge"):
         monkeypatch.setattr(
             importlib.import_module(f"hardline_mcp.{name}"),
             "main",

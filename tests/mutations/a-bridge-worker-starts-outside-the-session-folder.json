@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "args=args, cwd=_ROOT,",
+  "after": "args=args, cwd=session[\"cwd\"],",
+  "tests": [
+    "tests/test_bridge.py::test_a_dead_worker_ends_its_session_and_the_next_one_answers_to_the_same_lane"
+  ]
+}

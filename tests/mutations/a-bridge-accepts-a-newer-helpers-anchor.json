@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "            all(isinstance(anchor[key], kind) for key, kind in _ANCHOR.items())\n",
+  "after": "            anchor.keys() == _ANCHOR.keys()\n",
+  "tests": [
+    "tests/test_bridge.py::test_a_session_named_by_newer_code_is_accepted"
+  ]
+}

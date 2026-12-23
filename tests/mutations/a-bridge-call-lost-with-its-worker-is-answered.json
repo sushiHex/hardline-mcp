@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "                for request_id in owed:\n",
+  "after": "                for request_id in ():\n",
+  "tests": [
+    "tests/test_bridge.py::test_a_call_lost_with_its_worker_is_an_error_not_an_invitation_to_repeat_it"
+  ]
+}

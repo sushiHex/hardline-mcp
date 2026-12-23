@@ -25,7 +25,8 @@ dependencies = [
     # dev passed, pinned to an older resolution by uv.lock). Migrating to
     # whatever replaces FastMCP in 2.x is a separate, larger piece of work;
     # this is the stopgap that keeps installs working today.
-    "mcp>=1.2.0,<2.0.0",
+    # 1.26 is the oldest whose HTTP transport bridge.py is tested on.
+    "mcp>=1.26.0,<2.0.0",
     "anyio>=4.0",
 ]
 
