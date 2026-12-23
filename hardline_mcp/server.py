@@ -50,6 +50,7 @@ from . import (
     jobs,
     mailbox,
     procid,
+    package_version,
     sessions,
     watch,
 )
@@ -626,8 +627,7 @@ def _heartbeat() -> None:
     now = time.monotonic()
     if _last_heartbeat and now - _last_heartbeat[-1] < _HEARTBEAT_S:
         return
-    _last_heartbeat.append(now)
-    del _last_heartbeat[:-1]
+    _last_heartbeat[:] = [now]
     _announce_self()
     _fulfil_pending()
 
@@ -1038,8 +1038,9 @@ def _consume(operation, *args, **kwargs):
 
         def verify(conn):
             try:
-                granted = sessions.granted(adapters.owned_recipients(), conn=conn)
-                if set(adapters.owned_recipients()) - set(granted):
+                mine = adapters.owned_recipients()
+                granted = sessions.granted(mine, conn=conn)
+                if set(mine) - set(granted):
                     _registration_failure[:] = [
                         "lane ownership is contested or unavailable"
                     ]
@@ -1451,10 +1452,7 @@ def _restore_policy(thread: str | None) -> str | None:
         return f"this process is {agent!r}"
     if procid.current_identity()[1] is None:
         return "no process identity"
-    host = adapters.host_identity()
-    if host.get("host_pid") is not None and procid.instance_state(
-        host["host_pid"], host.get("host_key")
-    ) == procid.DEAD:
+    if sessions.host_state(adapters.host_identity()) == procid.DEAD:
         return "launching host exited"
     return None
 
@@ -1578,6 +1576,11 @@ def _restoration_report() -> dict | None:
     return report
 
 
+def _not_admitted(error: str, **extra) -> dict:
+    """An async request refused before any job exists."""
+    return {"ok": False, "accepted": False, "dispatched": False, "error": error, **extra}
+
+
 def _continuity_refusal(from_agent: str, recipient: str) -> tuple[dict | None, str | None]:
     """``(refusal, note)`` for an async dispatch on a pinned Codex server.
     Caller holds ``_identity_lock`` from recipient selection to ``jobs.create``.
@@ -1593,27 +1596,18 @@ def _continuity_refusal(from_agent: str, recipient: str) -> tuple[dict | None, s
         return None, None
     local = adapters.self_agent() or "codex"
     if adapters.base_agent(from_agent) != local:
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": (
-                f"from_agent {from_agent!r} is not this session's identity ({local!r}); "
-                "its result would go to a lane this session does not read"
-            ),
-        }, None
+        return _not_admitted(
+            f"from_agent {from_agent!r} is not this session's identity ({local!r}); "
+            "its result would go to a lane this session does not read"
+        ), None
     if adapters.claimed_lanes() or adapters.reproducible_lane_suffix():
         return None, None
     try:
         unheld = bindings.unheld(thread, f"{local}:", adapters.owned_recipients(local))
     except Exception as exc:  # noqa: BLE001 - a read that failed is not "none"
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "retryable": True,
-            "error": f"could not read this thread's names: {type(exc).__name__}: {exc}",
-        }, None
+        return _not_admitted(
+            f"could not read this thread's names: {type(exc).__name__}: {exc}", retryable=True
+        ), None
     if not unheld:
         note = (
             f"The result goes to {recipient!r}, this server's own lane, which a later "
@@ -1623,20 +1617,15 @@ def _continuity_refusal(from_agent: str, recipient: str) -> tuple[dict | None, s
         return None, note
     names = [{"lane": row["lane"], "why": _why(row["lane"])} for row in unheld]
     first = names[0]["lane"].split(":", 1)[1]
-    return {
-        "ok": False,
-        "accepted": False,
-        "dispatched": False,
-        "retryable": True,
-        "unheld_names": names,
-        "error": (
-            "this thread's names are not held by this server yet: "
-            + ", ".join(n["lane"] for n in names)
-            + ". Retry after the next restoration poll; register_session(label=...) "
-            f"gives this server a name of its own; release_session(label={first!r}) "
-            "forgets that name for this thread."
-        ),
-    }, None
+    return _not_admitted(
+        "this thread's names are not held by this server yet: "
+        + ", ".join(n["lane"] for n in names)
+        + ". Retry after the next restoration poll; register_session(label=...) "
+        f"gives this server a name of its own; release_session(label={first!r}) "
+        "forgets that name for this thread.",
+        retryable=True,
+        unheld_names=names,
+    ), None
 
 
 # ── names held before ────────────────────────────────────────────────────────
@@ -1976,12 +1965,6 @@ async def server_info() -> dict:
     answered by counting processes and diffing tool rosters. Reporting the
     version and the effective limits makes that one call.
     """
-    try:
-        from importlib.metadata import version as _pkg_version
-
-        pkg_version = _pkg_version("hardline-mcp")
-    except Exception:  # noqa: BLE001 - version is diagnostic, never fatal
-        pkg_version = "unknown"
     revision = _code_revision()
     head = await _in_thread(_read_head)  # one snapshot: the checkout and its note agree
     checkout, revision_note = head[1] or None, _revision_note(head)
@@ -1995,7 +1978,7 @@ async def server_info() -> dict:
 
     write_ok, write_err = adapters._write_enabled()
     return {
-        "version": pkg_version,
+        "version": package_version(),
         # The version cannot tell two of these processes apart; the revision
         # can. Several incompatible ones run against one store at a time.
         "code_revision": revision,
@@ -2174,8 +2157,8 @@ async def history(
         # rather than a special case the caller has to detect.
         response["next_before_id"] = msgs[-1]["message_id"]
     # More to fetch if the aggregate cap bit, or the page came back full.
-    response["has_more"] = bool(dropped) or full_page >= max(
-        1, min(limit, mailbox.MAX_HISTORY_LIMIT)
+    response["has_more"] = bool(dropped) or full_page >= mailbox._bounded(
+        limit, mailbox.DEFAULT_HISTORY_LIMIT, mailbox.MAX_HISTORY_LIMIT
     )
     if not msgs and agent is not None:
         # An empty page for a filtered query is ambiguous: no traffic, or the
@@ -2773,12 +2756,9 @@ def _plan_claude_dispatch(
                     "requested_provider": "claude",
                     "selected_provider": None,
                     "reason": error,
-                    "reserve_override": {
-                        "requested": True,
-                        "applied": False,
-                        "reason": override_reason,
-                        "authority": "caller_asserted",
-                    },
+                    "reserve_override": _reserve_override_audit(
+                        requested=True, applied=False, reason=override_reason
+                    ),
                 },
                 selected_agent=None,
                 decision="blocked",
@@ -2942,17 +2922,12 @@ def _unheld_result_refusal(recipient: str) -> dict | None:
         _announce_locked(agent, adapters.lane_for(agent))
         if sessions.granted([recipient]):
             return None
-    return {
-        "ok": False,
-        "accepted": False,
-        "dispatched": False,
-        "retryable": True,
-        "error": (
-            f"this server does not hold {recipient!r}, where the result notice would "
-            "go, so it could not be read here. Retry after the lane is restored, or "
-            "give this server a name of its own with register_session(label=...)"
-        ),
-    }
+    return _not_admitted(
+        f"this server does not hold {recipient!r}, where the result notice would "
+        "go, so it could not be read here. Retry after the lane is restored, or "
+        "give this server a name of its own with register_session(label=...)",
+        retryable=True,
+    )
 
 
 def _ask_async_impl(agent: str, ask_fn, prompt: str, from_agent: str, **options) -> dict:
@@ -2986,12 +2961,7 @@ def _admit_async(
     """Validate, reserve capacity, and publish a durable receipt without waiting."""
     known = adapters.known_agents()
     if adapters.base_agent(from_agent) not in known:
-        return {
-            "ok": False,
-            "error": f"unknown from_agent {from_agent!r}; known: {sorted(known)}",
-            "accepted": False,
-            "dispatched": False,
-        }
+        return _not_admitted(f"unknown from_agent {from_agent!r}; known: {sorted(known)}")
     github_kwargs = {
         "github": github,
         "github_exclude": github_exclude,
@@ -3008,29 +2978,21 @@ def _admit_async(
         **github_kwargs,
     )
     if error:
-        return {**error, "accepted": False, "dispatched": False}
+        return _not_admitted(**error)
     # Only a clean context travels further: a Claude ask takes no such keyword.
     contextual = {"context": context} if context != "default" else {}
     if not prompt.strip():
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": "prompt must not be empty",
-        }
+        return _not_admitted("prompt must not be empty")
     db_path = mailbox._resolve_db(None).resolve()
 
     slots = _async_slots
     _retire_cancelled_jobs()
     if not slots.acquire(blocking=False):
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": "async capacity is full; retry after an accepted job finishes",
-            "retryable": True,
-            "max_pending": _ASYNC_MAX_PENDING,
-        }
+        return _not_admitted(
+            "async capacity is full; retry after an accepted job finishes",
+            retryable=True,
+            max_pending=_ASYNC_MAX_PENDING,
+        )
     hint = adapters.model_hint(agent, model)  # the caller's spelling, before resolution
     resolution = None
     try:
@@ -3403,13 +3365,7 @@ async def ask_claude_async(
         github_tools=github_tools,
     )
     if not plan["ok"]:
-        return _hinted("claude", model, {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": plan["error"],
-            "routing": plan["routing"],
-        })
+        return _hinted("claude", model, _not_admitted(plan["error"], routing=plan["routing"]))
     ask_kwargs = plan["ask_kwargs"]
     return await _in_thread(
         _ask_async_impl,

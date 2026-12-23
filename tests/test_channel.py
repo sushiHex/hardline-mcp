@@ -9,7 +9,6 @@ Python's ``ClientSession`` logs and drops notification methods it does not
 know, so the tests read the server's raw output stream instead.
 """
 
-import json
 from datetime import datetime, timedelta, timezone
 
 import anyio

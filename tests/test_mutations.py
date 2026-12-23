@@ -2,7 +2,33 @@
 
 import pytest
 
+import scripts.mutate as mutate
 from scripts.mutate import _baseline, _selects, check
+
+
+def test_selectors_never_go_on_the_command_line(tmp_path, monkeypatch):
+    """Windows caps a command line at 32,767 characters, and the whole
+    catalog's selectors run past it (WinError 206): pytest reads them from a
+    file instead, however many there are."""
+    started = []
+
+    class Started(Exception):
+        pass
+
+    def popen(argv, **kwargs):
+        started.append(argv)
+        raise Started
+
+    monkeypatch.setattr(mutate.subprocess, "Popen", popen)
+    selectors = [f"tests/test_sample.py::test_{i:05d}" for i in range(2000)]
+    with pytest.raises(Started):
+        mutate._test(tmp_path, selectors)
+    argv = started[0]
+    assert sum(len(arg) + 1 for arg in argv) < 2000
+    listed = [arg[1:] for arg in argv if arg.startswith("@")]
+    assert len(listed) == 1
+    with open(listed[0], encoding="utf-8") as handle:
+        assert handle.read().splitlines() == selectors
 
 
 def test_a_selector_names_a_test_or_one_of_its_parameters():

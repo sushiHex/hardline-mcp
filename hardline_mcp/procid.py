@@ -119,23 +119,7 @@ def pid_alive(pid: Optional[int]) -> bool:
     if not pid or pid <= 0:
         return False
     if os.name == "nt":
-        # WaitForSingleObject, NOT GetExitCodeProcess. 259 is STILL_ACTIVE, but
-        # it is also a perfectly legal exit code, so a process that exited with
-        # 259 is indistinguishable from a running one. Waiting with a zero
-        # timeout has no such ambiguity: WAIT_TIMEOUT means still running,
-        # WAIT_OBJECT_0 means the handle is signalled, i.e. exited.
-        kernel32 = _kernel32()
-        if kernel32 is None:
-            return False
-        handle = kernel32.OpenProcess(
-            _SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid
-        )
-        if not handle:
-            return False
-        try:
-            return kernel32.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT
-        finally:
-            kernel32.CloseHandle(handle)
+        return _pid_state(pid) == ALIVE  # a declined probe folds into False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -222,17 +206,23 @@ def _darwin_info(pid: int) -> Optional[_DarwinInfo]:
     )
 
 
-def _proc_state_linux(pid: int) -> Optional[str]:
-    """Process state letter from /proc, or None where /proc is unavailable."""
+def _proc_stat_fields(pid: int) -> Optional[list[str]]:
+    """The fields of /proc/<pid>/stat after comm (state first), or None where
+    /proc is unavailable."""
     try:
         with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as fh:
             data = fh.read()
     except (OSError, ValueError):
         return None
-    # comm can contain spaces and parentheses; state is the field after the
-    # LAST ')', so split there rather than on the first space.
-    tail = data.rpartition(")")[2].split()
-    return tail[0] if tail else None
+    # comm can contain spaces and parentheses; split after the LAST ')', not on
+    # the first space.
+    return data.rpartition(")")[2].split()
+
+
+def _proc_state_linux(pid: int) -> Optional[str]:
+    """Process state letter from /proc, or None where /proc is unavailable."""
+    fields = _proc_stat_fields(pid)
+    return fields[0] if fields else None
 
 
 def process_key(pid: int) -> Optional[str]:
@@ -285,17 +275,10 @@ def process_key(pid: int) -> Optional[str]:
                 return f"{creation.dwHighDateTime}:{creation.dwLowDateTime}"
             finally:
                 kernel32.CloseHandle(handle)
-        # Linux: field 22 of /proc/<pid>/stat is starttime in clock ticks.
-        try:
-            with open(
-                f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace"
-            ) as fh:
-                data = fh.read()
-        except (OSError, ValueError):
-            return None
-        fields = data.rpartition(")")[2].split()
-        # fields[0] is state, so starttime (field 22 overall) is index 19 here.
-        return fields[19] if len(fields) > 19 else None
+        # Linux: field 22 of /proc/<pid>/stat is starttime in clock ticks;
+        # fields[0] is state (field 3), so starttime is index 19 here.
+        fields = _proc_stat_fields(pid)
+        return fields[19] if fields and len(fields) > 19 else None
     except Exception:  # noqa: BLE001 - identity is best effort, never fatal
         return None
 
@@ -358,6 +341,10 @@ def _pid_state(pid: Optional[int]) -> str:
     )
     if handle:
         try:
+            # WaitForSingleObject, NOT GetExitCodeProcess. 259 is STILL_ACTIVE,
+            # but it is also a perfectly legal exit code, so a process that
+            # exited with 259 is indistinguishable from a running one. Waiting
+            # with a zero timeout has no such ambiguity.
             waited = kernel32.WaitForSingleObject(handle, 0)
             if waited == _WAIT_TIMEOUT:
                 return ALIVE
@@ -435,9 +422,8 @@ def parent_pid_of(pid: int) -> Optional[int]:
             return info.ppid if info else None
         if os.name == "nt":
             return _windows_parent(pid)
-        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as fh:
-            fields = fh.read().rpartition(")")[2].split()
-        return int(fields[1]) if len(fields) > 1 else None
+        fields = _proc_stat_fields(pid)
+        return int(fields[1]) if fields and len(fields) > 1 else None
     except Exception:  # noqa: BLE001
         return None
 

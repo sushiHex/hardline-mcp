@@ -1,0 +1,8 @@
+{
+  "file": "scripts/mutate.py",
+  "before": "            f\"@{listed}\",\n",
+  "after": "            *selectors,\n",
+  "tests": [
+    "tests/test_mutations.py::test_selectors_never_go_on_the_command_line"
+  ]
+}

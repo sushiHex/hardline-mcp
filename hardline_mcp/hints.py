@@ -30,7 +30,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
-from .mailbox import LANE_HINTS_TABLE, _connect, _default_now, _iso, _resolve_db
+from .mailbox import LANE_HINTS_TABLE, _connect, _default_now, _iso, _resolve_db, _rows_or_empty
 
 # A conversation claims few names; the cap only stops one that renames itself
 # endlessly from growing the table. Losing an old hint loses a suggestion.
@@ -53,7 +53,7 @@ def record(
     with closing(_connect(_resolve_db(db_path))) as conn:
         # Look before reserving the writer: clearing runs on every automatic
         # registration, and there is almost never anything to clear.
-        if not conversation and not _rows(conn, "SELECT 1 FROM lane_hints WHERE recipient = ?", lane):
+        if not conversation and not _rows_or_empty(conn, "SELECT 1 FROM lane_hints WHERE recipient = ?", lane):
             return
         _ensure(conn)
         with conn:
@@ -110,17 +110,7 @@ def held_before(conversation: Optional[str], *, db_path: Optional[Path] = None) 
     if not conversation:
         return []
     with closing(_connect(_resolve_db(db_path))) as conn:
-        rows = _rows(
+        rows = _rows_or_empty(
             conn, "SELECT recipient FROM lane_hints WHERE conversation = ? ORDER BY rowid", conversation
         )
     return [r[0] for r in rows]
-
-
-def _rows(conn: sqlite3.Connection, sql: str, *params) -> list:
-    """A read that finds nothing in a store no hint was ever written to."""
-    try:
-        return conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
-        return []

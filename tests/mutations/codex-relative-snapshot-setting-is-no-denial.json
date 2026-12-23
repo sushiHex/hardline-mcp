@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    except github_context.CollectionError:\n        snapshots = []",
+  "after": "    except ZeroDivisionError:\n        snapshots = []",
+  "tests": [
+    "tests/test_adapters.py::test_a_relative_snapshot_setting_still_lets_a_plain_review_run"
+  ]
+}

@@ -58,6 +58,10 @@ def _kill_tree(pid: int) -> None:
 def _test(root: Path, selectors: list[str], timeout: int = 120) -> tuple[int, dict, str]:
     report = root / "mutation-results.xml"
     report.unlink(missing_ok=True)
+    # Read by pytest, one per line (@file, pytest 8.2): the whole catalog's
+    # selectors overflow a Windows command line (WinError 206).
+    listed = root / "mutation-selectors.txt"
+    listed.write_text("".join(f"{s}\n" for s in selectors), encoding="utf-8")
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -69,7 +73,7 @@ def _test(root: Path, selectors: list[str], timeout: int = 120) -> tuple[int, di
             "no:cacheprovider",
             f"--rootdir={root}",  # junit class names follow the selectors' paths
             f"--junitxml={report}",
-            *selectors,
+            f"@{listed}",
         ],
         cwd=root,
         env={
@@ -118,9 +122,9 @@ def _selects(selector: str, key: tuple[str, str]) -> bool:
 
 
 @contextlib.contextmanager
-def _tree(source: Path):
-    """A disposable copy of the source tree. A file still held open at the end
-    (Windows) is left behind rather than losing every result reported after."""
+def _scratch():
+    """A disposable directory. A file still held open at the end (Windows) is
+    left behind rather than losing every result reported after."""
     with tempfile.TemporaryDirectory(
         prefix="hardline-mutation-", ignore_cleanup_errors=True
     ) as directory:
@@ -128,25 +132,39 @@ def _tree(source: Path):
         # Resolved: on macOS the temp dir is /var/..., a symlink to
         # /private/var/..., and pytest names tests from the resolved path, so
         # an unresolved --rootdir made every junit name miss its selector.
-        root = Path(directory).resolve()
-        for name in ("hardline_mcp", "tests", "scripts"):
-            if (source / name).exists():
-                shutil.copytree(
-                    source / name,
-                    root / name,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-                )
-        for name in ("pyproject.toml", "README.md", "LICENSE"):
-            if (source / name).exists():
-                shutil.copy2(source / name, root / name)
-        yield root
+        yield Path(directory).resolve()
 
 
-def _validate(source: Path, case: dict) -> None:
+def _copy(source: Path, root: Path) -> Path:
+    """Fill ``root`` with a copy of the source tree, less the catalog: most of
+    its files, and no test a case selects reads it."""
+    compiled = shutil.ignore_patterns("__pycache__", "*.pyc")
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        skipped = compiled(directory, names)
+        if Path(directory) == source / CATALOG.parent:
+            skipped.add(CATALOG.name)
+        return skipped
+
+    for name in ("hardline_mcp", "tests", "scripts"):
+        if (source / name).exists():
+            shutil.copytree(source / name, root / name, ignore=ignore)
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        if (source / name).exists():
+            shutil.copy2(source / name, root / name)
+    return root
+
+
+def _validate(source: Path, case: dict, texts: dict | None = None) -> None:
+    """Raise ValueError if ``case`` cannot apply. ``texts`` caches file text
+    across calls: the whole catalog names about 25 files."""
     path = (source / case["file"]).resolve()
     if source.resolve() not in path.parents:
         raise ValueError("mutation target must stay inside the source copy")
-    if not case["before"] or path.read_text(encoding="utf-8").count(case["before"]) != 1:
+    texts = {} if texts is None else texts
+    if path not in texts:
+        texts[path] = path.read_text(encoding="utf-8")
+    if not case["before"] or texts[path].count(case["before"]) != 1:
         raise ValueError("stale or ambiguous mutation anchor")
     if case["before"] == case["after"]:
         raise ValueError("mutation must change the source")
@@ -201,7 +219,8 @@ def _mutate(root: Path, case: dict, expected: set) -> None:
 def check(source: Path, case: dict) -> None:
     """One case end to end, raising ValueError or RuntimeError if it fails."""
     _validate(source, case)
-    with _tree(source) as root:
+    with _scratch() as root:
+        _copy(source, root)
         keys, errors = _baseline(root, {"case": case})
         if errors:
             raise RuntimeError(errors["case"])
@@ -220,18 +239,21 @@ def main() -> int:
             parser.error(f"unknown mutation: {name}")
     selected = {name: catalog[name] for name in args.cases or catalog}
     started = time.monotonic()
-    failures = {}
+    failures, texts = {}, {}
     for name, case in selected.items():
         try:
-            _validate(source, case)
+            _validate(source, case, texts)
         except ValueError as exc:
             failures[name] = str(exc)
     runnable = {n: c for n, c in selected.items() if n not in failures}
     jobs = max(1, min(args.jobs, len(runnable) or 1))
     with contextlib.ExitStack() as stack:
         trees = queue.Queue()
-        for _ in range(jobs):
-            trees.put(stack.enter_context(_tree(source)))
+        roots = [stack.enter_context(_scratch()) for _ in range(jobs)]
+        # Each copy is seconds of small-file I/O (more on Windows): side by side.
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+            for root in pool.map(_copy, [source] * jobs, roots):
+                trees.put(root)
         root = trees.get()
         try:
             keys, errors = _baseline(root, runnable)

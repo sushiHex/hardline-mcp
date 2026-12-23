@@ -32,7 +32,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .mailbox import CODEX_ROUTES_TABLE, PUSH_DELIVERY_TABLE, _connect, _iso, _resolve_db
+from .mailbox import (
+    CODEX_ROUTES_TABLE,
+    PUSH_DELIVERY_TABLE,
+    _connect,
+    _iso,
+    _resolve_db,
+    _rows_or_empty,
+)
 from .procid import DEAD, instance_state
 
 GRACE = timedelta(minutes=10)
@@ -133,23 +140,15 @@ def _read(
     if not wanted:
         return {}, set()
     with closing(_connect(_resolve_db(db_path))) as conn:
-        conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")
-        pushes = _select(conn, "SELECT * FROM push_delivery")
-        routes = _select(conn, "SELECT pid, process_key FROM codex_routes WHERE last_route = ?", NOT_TOP_LEVEL)
+        pushes = _rows_or_empty(conn, "SELECT * FROM push_delivery")
+        routes = _rows_or_empty(
+            conn, "SELECT pid, process_key FROM codex_routes WHERE last_route = ?", NOT_TOP_LEVEL
+        )
         conn.rollback()
     facts = {(r["pid"], r["process_key"]): dict(r) for r in pushes}
     marked = {(r["pid"], r["process_key"]) for r in routes}
     return {i: f for i, f in facts.items() if i in wanted}, marked & wanted
-
-
-def _select(conn: sqlite3.Connection, sql: str, *args) -> list[sqlite3.Row]:
-    try:
-        return conn.execute(sql, args).fetchall()
-    except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
-        return []  # written by nothing yet, so nothing to report
 
 
 def facts_for(

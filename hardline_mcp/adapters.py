@@ -366,7 +366,12 @@ def _codex_unreadable(env: dict[str, str], clean: bool = False) -> list[Path]:
     if clean:
         whole = _clean_denied_whole(env)
         codex_homes = {Path(env["CODEX_HOME"]): None}
+    try:  # other reviews' diffs, private repositories' included, wherever they are kept
+        snapshots = [github_context.store_dir()]
+    except github_context.CollectionError:
+        snapshots = []  # a relative setting: storage refuses it, so nothing is kept there
     return [
+        *(path for path in snapshots if path is not None),
         *claude_homes,
         home / ".claude.json",
         *whole,
@@ -667,7 +672,7 @@ def reproducible_lane_suffix() -> str:
     label = os.environ.get("HARDLINE_AGENT_LABEL", "").strip()
     if label:
         return label
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    session_id = conversation_id()
     if session_id:
         project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
         name = Path(project).name if project else Path.cwd().name
@@ -1146,7 +1151,7 @@ def owned_recipients(agent: Optional[str] = None) -> tuple[str, ...]:
     base = base_agent(agent) if agent else self_agent()
     if not base:
         return ()
-    return tuple(f"{base}:{suffix}" for suffix in held_lanes())
+    return qualify(base, held_lanes())
 
 
 def self_agent() -> Optional[str]:
@@ -1212,7 +1217,7 @@ def intrinsic_agent() -> Optional[str]:
     declared = os.environ.get("HARDLINE_AGENT", "").strip().lower()
     if declared in known_agents():
         return declared
-    if os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip():
+    if conversation_id():
         return "claude"
     return None
 
@@ -1788,16 +1793,16 @@ def _as_text(stream: object) -> str:
     return str(stream)
 
 
-# Never inherited by a spawned agent. --strict-mcp-config stops the child
-# DISCOVERING hardline through the host's MCP config, but it does not stop it
-# reaching hardline another way - launching `claude --mcp-config`, running the
-# hardline executable, or starting any other agent CLI that can. With this
-# variable inherited, every one of those routes comes back write-enabled, so
-# one authorized write call multiplies into unbounded unattended ones. Removing
-# it from the child's environment is the boundary; hiding one discovery route
-# is not.
-# Never inherited by a spawned agent. Write permission was the original reason;
-# the session-identity variables are here because a spawned agent loads its own
+# Never inherited by a spawned agent. Write permission was the original reason:
+# --strict-mcp-config stops the child DISCOVERING hardline through the host's
+# MCP config, but not reaching it another way (`claude --mcp-config`, the
+# hardline executable, any other agent CLI that can). With HARDLINE_ALLOW_WRITE
+# inherited, every one of those routes comes back write-enabled, so one
+# authorized write call multiplies into unbounded unattended ones. Removing it
+# from the child's environment is the boundary; hiding one discovery route is
+# not.
+#
+# The session-identity variables are here because a spawned agent loads its own
 # hardline, and that child would read whichever of these it inherited and
 # register as a SECOND consumer of the spawning session's lane - draining the
 # very mail it was dispatched to help with. The ancestry guard cannot catch
@@ -2247,6 +2252,11 @@ def _validate_github(
     return None
 
 
+def _refused(error: str) -> tuple[dict, None]:
+    """A validator's ``(error, resolved_workdir)`` answer for a refusal."""
+    return {"ok": False, "error": error}, None
+
+
 def _validate_workdir_write(
     name: str, mode: str, workdir: str | None, write: bool
 ) -> tuple[dict | None, str | None]:
@@ -2260,37 +2270,22 @@ def _validate_workdir_write(
     if write:
         enabled, error = _write_enabled()
         if error is not None:
-            return {"ok": False, "error": f"{name} {error}"}, None
+            return _refused(f"{name} {error}")
         if not enabled:
-            return {
-                "ok": False,
-                "error": (
-                    f"{name} write mode is disabled for this hardline-mcp process; "
-                    "set HARDLINE_ALLOW_WRITE=1 in its environment to enable it"
-                ),
-            }, None
+            return _refused(
+                f"{name} write mode is disabled for this hardline-mcp process; "
+                "set HARDLINE_ALLOW_WRITE=1 in its environment to enable it"
+            )
     if mode == "advisory" and workdir is not None:
-        return {
-            "ok": False,
-            "error": f"{name} advisory mode uses a neutral directory and cannot accept workdir",
-        }, None
+        return _refused(f"{name} advisory mode uses a neutral directory and cannot accept workdir")
     if write and mode == "advisory":
-        return {
-            "ok": False,
-            "error": f"{name} write mode is incompatible with advisory mode",
-        }, None
+        return _refused(f"{name} write mode is incompatible with advisory mode")
     if write and workdir is None:
-        return {
-            "ok": False,
-            "error": f"{name} write mode requires an explicit workdir",
-        }, None
+        return _refused(f"{name} write mode requires an explicit workdir")
     if workdir is not None and (
         not isinstance(workdir, str) or not Path(workdir).is_dir()
     ):
-        return {
-            "ok": False,
-            "error": f"{name} workdir must be an existing directory",
-        }, None
+        return _refused(f"{name} workdir must be an existing directory")
     if workdir is not None:
         return None, str(Path(workdir).resolve())
     return None, None
@@ -2315,32 +2310,23 @@ def validate_request(
     fail before consuming capacity and direct calls retain the same rules.
     """
     if context not in _CODEX_CONTEXTS:
-        return {
-            "ok": False,
-            "error": f"unsupported context {context!r}; expected one of {sorted(_CODEX_CONTEXTS)}",
-        }, None
+        return _refused(f"unsupported context {context!r}; expected one of {sorted(_CODEX_CONTEXTS)}")
     efforts, modes = {
         "codex": (_CODEX_EFFORTS, _CODEX_MODES),
         "claude": (_CLAUDE_EFFORTS, _CLAUDE_MODES),
     }[agent]
     name = agent.title()
     if effort not in efforts:
-        return {
-            "ok": False,
-            "error": f"unsupported {name} effort {effort!r}; expected one of {sorted(efforts)}",
-        }, None
+        return _refused(f"unsupported {name} effort {effort!r}; expected one of {sorted(efforts)}")
     if mode not in modes:
-        return {
-            "ok": False,
-            "error": f"unsupported {name} mode {mode!r}; expected one of {sorted(modes)}",
-        }, None
+        return _refused(f"unsupported {name} mode {mode!r}; expected one of {sorted(modes)}")
     if agent == "codex":
         # Here, before a family model is resolved through `codex debug models`
         # or an async job admitted: a typo must spawn nothing.
         try:
             _codex_sandbox()
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}, None
+            return _refused(str(exc))
     error, resolved = _validate_workdir_write(name, mode, workdir, write)
     error = error or _validate_github(
         name, github, github_exclude, github_tools, workdir, write
@@ -2509,13 +2495,11 @@ def _codex_catalog(
             return None, error["error"]
         cwd = workdir if context == "clean" else str(Path(neutral_root) / "workspace")
     else:
-        env, cwd = dict(os.environ), workdir
-    for name in _AGENT_CHILD_STRIPPED_ENV:
-        env.pop(name, None)
+        env, cwd = None, workdir
     try:
         run = _run_cmd(
             [_prefix_for("codex")[0], "debug", "models"],
-            env=env,
+            env=_agent_env(env),
             cwd=cwd,
             timeout_s=_CODEX_CATALOG_TIMEOUT_S,
         )
@@ -2910,10 +2894,7 @@ def _parse_codex_jsonl(
         ),
         None,
     )
-    if terminal is not None and terminal.get("type") == "turn.failed":
-        detail = terminal.get("error")
-        if isinstance(detail, dict):
-            detail = detail.get("message") or detail
+    def failed(detail) -> dict:
         return _with_damage(
             {
                 "ok": False,
@@ -2922,29 +2903,25 @@ def _parse_codex_jsonl(
             },
             malformed,
         )
-    completed = (
-        terminal if terminal and terminal.get("type") == "turn.completed" else None
-    )
-    if completed is None:
+
+    if terminal is not None and terminal.get("type") == "turn.failed":
+        detail = terminal.get("error")
+        if isinstance(detail, dict):
+            detail = detail.get("message") or detail
+        return failed(detail)
+    # From here ``terminal`` is a turn.completed event, or None.
+    if terminal is None:
         error_event = next(
             (e for e in reversed(events) if e.get("type") == "error"), None
         )
         if error_event is not None:
-            detail = error_event.get("message") or error_event.get("error")
-            return _with_damage(
-                {
-                    "ok": False,
-                    "error": f"Codex turn failed: {detail or 'unknown error'}",
-                    "thread_id": thread.get("thread_id"),
-                },
-                malformed,
-            )
+            return failed(error_event.get("message") or error_event.get("error"))
     messages = [
         item["text"]
         for item in _completed_items(events, "agent_message")
         if isinstance(item.get("text"), str)
     ]
-    if completed is None or not messages:
+    if terminal is None or not messages:
         return _unparsed_error("Codex JSONL", malformed, first_error, output)
     response = {
         "ok": True,
@@ -2955,7 +2932,7 @@ def _parse_codex_jsonl(
         "requested_effort": requested_effort,
         "effective_effort": None,
         "thread_id": thread.get("thread_id"),
-        "usage": completed.get("usage") or {},
+        "usage": terminal.get("usage") or {},
     }
     if subscription_configured is not None:
         response["subscription_configured"] = subscription_configured

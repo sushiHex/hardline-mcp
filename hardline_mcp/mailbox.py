@@ -310,6 +310,27 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _bounded(limit, default: int, ceiling: int) -> int:
+    """A page size from caller input: ``default`` if not a number, else
+    clamped to 1..``ceiling`` (SQLite reads a negative LIMIT as no limit)."""
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = default
+    return max(1, min(limit, ceiling))
+
+
+def _rows_or_empty(conn: sqlite3.Connection, sql: str, *params) -> list:
+    """A read of a table created on first use: no rows in a store that has
+    never written one (or an older revision rebuilt), any other error raised."""
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return []
+
+
 # Columns added to an EXISTING table after it first shipped. CREATE TABLE IF
 # NOT EXISTS cannot add them, so a store created by an earlier version keeps
 # the old shape and every write naming the new column fails.
@@ -401,7 +422,6 @@ def _ensure_initialized(db_path: Path) -> None:
         if key in _initialized_paths:
             return
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        last_error: Optional[sqlite3.OperationalError] = None
         for attempt in range(_INIT_ATTEMPTS):
             try:
                 with closing(sqlite3.connect(str(db_path), timeout=10.0)) as conn:
@@ -430,12 +450,9 @@ def _ensure_initialized(db_path: Path) -> None:
                 # behind a misleading one.
                 if "locked" not in str(exc) and "busy" not in str(exc):
                     raise
-                last_error = exc
                 if attempt == _INIT_ATTEMPTS - 1:
                     raise
                 time.sleep(_INIT_BACKOFF_S * (attempt + 1))
-        else:  # pragma: no cover - loop always breaks or raises
-            raise last_error  # type: ignore[misc]
         _initialized_paths.add(key)
 
 
@@ -654,11 +671,7 @@ def read_batch(
     # iterator after the first message - and a bare string would be iterated
     # character by character, producing a placeholder per letter.
     owned = owned if callable(owned) else _lanes(owned)
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        limit = DEFAULT_INBOX_LIMIT
-    limit = max(1, min(limit, MAX_INBOX_LIMIT))
+    limit = _bounded(limit, DEFAULT_INBOX_LIMIT, MAX_INBOX_LIMIT)
     try:
         after_id = max(0, int(after_id or 0))
     except (TypeError, ValueError):
@@ -875,8 +888,9 @@ def ack(
     Returns ``{"ok": True}`` only if a still-unread message with that id
     existed (idempotent: a second ack returns False).
 
-    ``lane_suffix`` is this process's session lane, or empty when it has
-    none. Unqualified recipients stay shared and ackable by anyone, so
+    ``owned`` is the lanes this process holds - or a callable that reads them
+    inside the write transaction - or empty when it has none. Unqualified
+    recipients stay shared and ackable by anyone, so
     cross-agent messaging is unaffected. A LANE-QUALIFIED message is ackable
     only by the process holding that lane - one session hiding another's
     results is precisely the failure this guards.
@@ -888,7 +902,7 @@ def ack(
     prevent, reachable by the callers most likely to poll a shared mailbox.
     A process with no lane owns no lane, so it may ack only bare recipients.
 
-    ``lane_suffix`` may name SEVERAL lanes (see ``_lanes``): a session that has
+    ``owned`` may name SEVERAL lanes (see ``_lanes``): a session that has
     been renamed still owns the lane it was addressed by beforehand, and mail
     already in flight to it must stay consumable.
     """
@@ -954,11 +968,7 @@ def history(
     # Clamped for the same reason inbox is: this returns whole bodies, so an
     # unbounded limit is the identical context flood through another door.
     # SQLite also reads a negative LIMIT as "no limit", so -1 was unbounded.
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        limit = DEFAULT_HISTORY_LIMIT
-    limit = max(1, min(limit, MAX_HISTORY_LIMIT))
+    limit = _bounded(limit, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT)
     params: tuple = ()
     where: list[str] = []
     if agent is not None:
