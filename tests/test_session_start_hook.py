@@ -51,6 +51,8 @@ def test_the_hook_s_call_names_its_own_thread_from_every_source(source):
         (meta(), THREAD, "startup", "a call from a turn"),
         ({**hook_meta(), "callId": "call_1"}, THREAD, "startup", "a model's call"),
         (hook_meta(), OTHER, "startup", "not the one calling"),
+        ({**hook_meta(), "sessionId": OTHER}, THREAD, "startup", "conflicting"),
+        ({**hook_meta(), "parentThreadId": OTHER}, THREAD, "resume", "conflicting"),
         (hook_meta(), THREAD, "subagent", "not a SessionStart source"),
         (hook_meta(), THREAD, "", "not a SessionStart source"),
         ({"threadId": "not-a-uuid"}, THREAD, "startup", "no threadId"),

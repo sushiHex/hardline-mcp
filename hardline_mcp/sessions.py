@@ -337,7 +337,10 @@ def survey(
         rows = bindings.page(conn, thread=thread, prefix=prefix, before=before, limit=limit)
         for row in rows or ():
             lane, mine = row["lane"], (row["pid"], row["process_key"]) == (pid, key)
-            if lane in pending:
+            # Earlier revisions could save another thread's UUID as a role.
+            if lane.startswith("codex:") and bindings.reserved_label(lane.partition(":")[2]):
+                row.update(outcome="blocked", reason="reserved Codex thread ID")
+            elif lane in pending:
                 row.update(outcome="awaiting", reason="a claim of it is waiting here")
             elif mine and lane in listed:
                 row.update(outcome="held", reason=None)
@@ -856,6 +859,8 @@ def claim(
     ``binding`` settles the role's thread binding (``_acquire``); retained
     lanes re-acquired with it are left as they are.
     """
+    if agent == "codex" and bindings.reserved_label(label.strip()):
+        return {"ok": False, "error": "Codex thread IDs are reserved for automatic binding"}
     lane = f"{agent}:{label}"
     return _acquire(
         agent=agent,

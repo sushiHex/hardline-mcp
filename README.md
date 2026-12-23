@@ -92,9 +92,16 @@ lists registered destinations. Check each session's `liveness` and any
   address; do not invent a session identifier.
 - `codex` is a shared mailbox. Any reader can consume its messages; it does not
   deliver a separate copy to every Codex session.
-- Recognized hosts register automatically. Use `register_session` for a memorable
-  role or when identity cannot be inferred. A live or unverifiable holder blocks
-  takeover; changing your name retains your earlier lanes until released.
+- Codex uses `codex:<full-thread-uuid>` after a verified SessionStart hook or
+  the first tool call with top-level thread metadata. An idle tab without
+  either has no automatic address. A resume keeps it and a fork gets its own.
+  A live or unverifiable holder blocks takeover.
+- Use `register_session` for a memorable role. Codex retains the default for
+  replies and async results. A fixed `HARDLINE_AGENT_LABEL` overrides the
+  automatic address, so setting the same label in several sessions makes
+  them compete for one mailbox. UUID labels are reserved under `codex:`.
+  See [Codex upgrade and compatibility](docs/session-continuity.md#codex-upgrade-and-compatibility)
+  before sharing a store with existing installations.
 - After a relaunch or `/mcp` reconnect, a Claude Code conversation gets its own
   lane back by itself, once the old server has exited. Names it claimed are not
   taken back for it: `list_agents().you.previously_held` lists them with their

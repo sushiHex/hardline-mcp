@@ -54,15 +54,18 @@ content.
 - comes from a top-level thread, as its `x-codex-turn-metadata` says;
 - parses as a UUID.
 
-A thread is top-level when its `thread_source` is `user`. When no
-`thread_source` is sent at all (Codex Desktop, #114), it is top-level when it
-has no `parent_thread_id` and its `session_id` equals its own `thread_id`.
-Codex gives every child thread its root's `session_id`, never its own
-(`core/src/session/session.rs:959-980`, rust-v0.164.0). A top-level fork gets
-a fresh one, so it is a root of its own, as a TUI fork is. Any other source,
-including an empty one, is not top-level. Names a Desktop thread claimed
-before this rule have no binding, so they come back on their own only after
-the thread claims them once more.
+A parent marker or conflicting identity fields disqualify a request. The
+same checks protect mailbox binding, wake pinning and turn selection.
+
+- A `user` request can omit the session ID. Any supplied ID must agree.
+- A Desktop request without a source needs a turn `session_id` equal to the
+  thread UUID. A top-level fork gets its own root session.
+- An independent Desktop thread created by an agent carries
+  `thread_source="agent_created_thread"`. Require all four IDs to match:
+  `_meta.threadId`, `_meta.sessionId`, and the turn's `thread_id` and
+  `session_id`. A real Desktop probe confirmed these equalities and the
+  absence of parent markers. A child carrying its root's session ID fails.
+- Other named sources, including subagents and empty strings, cannot bind.
 
 A different qualifying UUID later is a **conflict**. No notice is reserved
 after it, for the life of the connection, and the conflict is logged; the
@@ -457,8 +460,8 @@ sessions too.
 ## Tests (each guard gets a mutation case)
 
 - **Address:**
-  - pinned from `_meta.threadId` with `thread_source == "user"`, or with no
-    source, no parent and the thread's own session (Desktop, a fork);
+  - pinned from a user thread, a sourceless Desktop root, or an independent
+    agent-created root with consistent thread and session IDs;
   - ignored from a subagent, a child's session, a parent, an empty source, a
     missing source without a session, a non-UUID, or a non-Codex client;
   - a second UUID is a conflict that stops waking;

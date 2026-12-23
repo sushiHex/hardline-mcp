@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            and turn.get(\"session_id\") == thread\n",
+  "after": "",
+  "tests": [
+    "tests/test_codex_binding.py::test_created_thread_identity_is_shared_by_wake_and_claims"
+  ]
+}

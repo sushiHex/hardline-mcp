@@ -28,6 +28,8 @@ def anyio_backend():
 @pytest.fixture
 def lane(monkeypatch, tmp_path, spawned_by_codex):
     monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+    # Transport tests need an address even before the first top-level call.
+    monkeypatch.setenv("HARDLINE_AGENT_LABEL", spawned_by_codex)
     lane = f"codex:{spawned_by_codex}"
     assert server._announce_self() == lane
     yield lane

@@ -19,12 +19,18 @@ their own. Every lane is a qualified recipient (``codex:name``), never a label.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Iterable, Optional
 
 from .mailbox import THREAD_NAMES_INDEX, THREAD_NAMES_TABLE, _connect, _resolve_db
+
+
+def reserved_label(label: str) -> bool:
+    """Only Codex reserves canonical UUID labels for automatic thread grants."""
+    return bool(re.fullmatch(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", label))
 
 
 def ensure(conn: sqlite3.Connection) -> None:

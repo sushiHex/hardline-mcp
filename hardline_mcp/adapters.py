@@ -55,7 +55,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
-from . import github_context, mailbox, procid
+from . import bindings, github_context, mailbox, procid
 
 
 def _codex_bin_root() -> Path:
@@ -624,47 +624,41 @@ def base_agent(name: str) -> str:
     return name.split(":", 1)[0]
 
 
+# A Codex host can serve several conversations. Only the verified, granted
+# thread belongs here. The server serializes publication with lane changes.
+_codex_thread: Optional[str] = None
+
+
+def publish_codex_thread(thread: str) -> None:
+    """Remember the default after the registry granted it to this process."""
+    global _codex_thread
+    _codex_thread = thread
+
+
+def fixed_label() -> str:
+    return os.environ.get("HARDLINE_AGENT_LABEL", "").strip()
+
+
 def derived_lane_suffix() -> str:
-    """The lane this process's ENVIRONMENT implies, or "" for none.
+    """Stable configuration or conversation id, then a non-Codex launcher.
 
-    Every Claude Code session spawns its OWN hardline process over stdio, so
-    the process IS the session - no caller needs to declare anything. Claude
-    Code hands the child ``CLAUDE_CODE_SESSION_ID`` (unique) and
-    ``CLAUDE_PROJECT_DIR``; combining them gives a lane that is both readable
-    in ``history`` and unique when two sessions share one repo.
-
-    The session id, not the process, is what's keyed on: a ``/mcp`` reconnect
-    respawns this process but keeps the session, so pending results still
-    land in the same lane. A per-process random id would orphan them.
-
-    Codex sets neither variable. Its MCP child gets a deliberately minimal
-    environment - 22 variables, of which the only relevant ones are whatever
-    the registration's own env block puts there. There is no session id, no
-    thread id, nothing unique. So for a Codex session the lane cannot come from
-    the environment at all, and every one of them shared the unqualified name
-    ``codex``.
-
-    It can come from the PROCESS. Each session spawns its own hardline over
-    stdio, so the thing that spawned this one IS the session: its pid paired
-    with its creation time is unique, stable for as long as the session lives,
-    and needs no cooperation from the agent whatsoever. That is
-    ``parent_lane_suffix``.
-
-    Order: an explicit ``HARDLINE_AGENT_LABEL`` pin, then a session id the host
-    supplied, then the parent. Earlier entries are better only because they
-    survive more: a Claude session id outlives a ``/mcp`` reconnect, where the
-    parent-derived lane does not change either - the parent is the same process
-    - but a full restart is a new session under both.
+    Even before the first request, a known Codex process must never acquire a
+    parent-derived lane. The launcher remains evidence for liveness only.
     """
-    return reproducible_lane_suffix() or parent_lane_suffix()
+    return reproducible_lane_suffix() or ("" if self_agent() == "codex" else parent_lane_suffix())
 
 
 def reproducible_lane_suffix() -> str:
-    """The derived lane a relaunch derives again: a ``HARDLINE_AGENT_LABEL``
-    pin, or one from the host's session id (a Claude conversation keeps its id
-    across ``--resume`` and reconnects). "" for a parent-derived lane, which
-    ends with its launcher."""
-    label = os.environ.get("HARDLINE_AGENT_LABEL", "").strip()
+    """A fixed label, granted Codex thread, or Claude conversation suffix.
+
+    Claude keeps its project basename and first eight id characters. Codex
+    uses the full top-level thread id across reconnects and resumes.
+    """
+    label = fixed_label()
+    if self_agent() == "codex":
+        if label and not bindings.reserved_label(label):
+            return label
+        return _codex_thread or ""
     if label:
         return label
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
@@ -1064,8 +1058,9 @@ def declare_agent(agent: str) -> None:
 def reset_claimed_lanes() -> None:
     """Forget every runtime claim and declaration. For tests; process-local
     state must not leak between them the way an env var cannot."""
-    global _restored
+    global _restored, _codex_thread
     with _claim_lock:
+        _codex_thread = None
         _claimed_lanes.clear()
         _pending_claims.clear()
         _restored = frozenset()

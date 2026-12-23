@@ -57,16 +57,35 @@ def _parse(meta) -> Optional[tuple[str, dict]]:
     thread = _uuid(meta.get("threadId"))
     if thread is None or turn.get("thread_id") not in (None, thread):
         return None
+    # Check the envelope against the turn before either consumer sees it.
+    # A child's two session IDs can agree with each other but name its root.
+    if meta.get("parentThreadId") is not None:
+        return None
+    if "sessionId" in meta and meta["sessionId"] != turn.get("session_id", thread):
+        return None
+    if turn.get("thread_source") == "agent_created_thread" and "sessionId" not in meta:
+        return None
     return thread, turn
 
 
 def _top_level(thread: str, turn: dict) -> bool:
-    """Whether Codex names ``thread`` a top-level thread: a ``user`` source, or
-    no source from a client that sends none (Codex Desktop, #114) with the
-    root's own session. Codex gives every child its root's ``session_id``,
-    never its own thread's, and sets a ``parent_thread_id`` or a source on
-    the children it spawns (``core/src/session/session.rs``, rust-v0.164.0)."""
+    """Decide whether a parsed request belongs to an independent Codex root.
+
+    Desktop's agent-created roots carry both thread and session IDs in
+    the envelope and turn. Require that full evidence. Older user and
+    sourceless Desktop calls retain their respective rules.
+    """
     source = turn.get("thread_source")
+    if source == "agent_created_thread":
+        return (
+            turn.get("thread_id") == thread
+            and turn.get("session_id") == thread
+            and turn.get("parent_thread_id") is None
+        )
+    if source == "user" and (
+        turn.get("parent_thread_id") is not None or turn.get("session_id", thread) != thread
+    ):
+        return False
     if source is not None:
         return source == "user"
     return turn.get("parent_thread_id") is None and turn.get("session_id") == thread
@@ -150,6 +169,8 @@ def hook_thread(meta, thread, source) -> tuple[Optional[str], str]:
     own = _uuid(meta.get("threadId"))
     if own is None:
         return None, "no threadId"
+    if meta.get("parentThreadId") is not None or meta.get("sessionId", own) != own:
+        return None, "conflicting SessionStart identity"
     if _uuid(thread) != own:
         return None, "the thread named is not the one calling"
     if source not in HOOK_SOURCES:
@@ -390,5 +411,5 @@ class CodexWake(announce.Announcer):
                 self._pin(thread)
             elif thread != self.address and _top_level(thread, turn) and not self.stopped:
                 self._stop(thread)
-            if thread == self.address:
+            if thread == self.address and _top_level(thread, turn):
                 self.turn = _uuid(turn.get("turn_id")) or self.turn

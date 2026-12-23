@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "    if agent == \"codex\" and bindings.reserved_label(label.strip()):\n",
+  "after": "    if False:\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_thread_ids_are_not_reusable_codex_roles"
+  ]
+}

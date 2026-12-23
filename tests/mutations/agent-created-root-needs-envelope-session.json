@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "    if turn.get(\"thread_source\") == \"agent_created_thread\" and \"sessionId\" not in meta:\n        return None\n",
+  "after": "",
+  "tests": [
+    "tests/test_codex_binding.py::test_created_thread_requires_consistent_inner_and_outer_ids[missing-sessionId]"
+  ]
+}

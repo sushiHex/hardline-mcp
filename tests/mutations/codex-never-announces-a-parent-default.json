@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    return reproducible_lane_suffix() or (\"\" if self_agent() == \"codex\" else parent_lane_suffix())\n",
+  "after": "    return reproducible_lane_suffix() or parent_lane_suffix()\n",
+  "tests": [
+    "tests/test_sessions.py::test_codex_does_not_announce_the_launcher_before_a_trusted_call"
+  ]
+}

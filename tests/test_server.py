@@ -252,17 +252,19 @@ async def test_a_result_skips_a_derived_lane_another_process_took(
 
 
 @pytest.mark.anyio
-async def test_a_codex_result_goes_to_its_claim(monkeypatch, tmp_path, spawned_by_codex):
-    """A parent-derived lane ends with its launcher, while a claimed name can
-    be claimed again after a restart: the claim is the address that lasts."""
+async def test_a_hermes_result_goes_to_its_claim(monkeypatch, tmp_path):
+    """Hermes still uses the launcher for its default and prefers a claim."""
+    monkeypatch.setattr(
+        server.adapters, "_session_anchor", [{"lane": "repo.11223344", "agent": "hermes"}]
+    )
     monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
     assert (await server.register_session(label="review"))["ok"] is True
-    dispatched = await server.ask_codex_async(prompt="go", from_agent="codex")
-    assert dispatched["lane"] == "codex:review"
+    dispatched = await server.ask_codex_async(prompt="go", from_agent="hermes")
+    assert dispatched["lane"] == "hermes:review"
 
 
 @pytest.mark.anyio

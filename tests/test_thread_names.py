@@ -880,8 +880,12 @@ def desktop(thread=THREAD, session=None, **turn):
         (desktop(thread_source="subagent"), None),
         (desktop(thread_source=""), None),
         (desktop(session_id=None), None),
+        ({"threadId": THREAD, "x-codex-turn-metadata": {"thread_id": THREAD}}, None),
     ],
-    ids=["desktop", "null-source", "fork", "child", "parent", "subagent", "empty-source", "no-session"],
+    ids=[
+        "desktop", "null-source", "fork", "child", "parent", "subagent", "empty-source",
+        "null-session", "no-session",
+    ],
 )
 def test_a_thread_without_a_source_is_top_level_only_as_its_own_root(data, expected):
     assert codex_queue.thread_of(data) == expected

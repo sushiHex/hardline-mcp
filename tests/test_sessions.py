@@ -985,36 +985,18 @@ def test_an_anonymous_process_owns_no_qualified_recipients(monkeypatch):
 # ── identity from the process, for agents that supply none ───────────────────
 
 
-@pytest.mark.anyio
-async def test_a_codex_session_is_addressable_without_being_asked(
+def test_codex_does_not_announce_the_launcher_before_a_trusted_call(
     monkeypatch, tmp_path, spawned_by_codex
 ):
-    """The whole point: no manual call, no config edit, no restart ritual.
-
-    Codex hands its MCP child 22 environment variables and not one of them
-    identifies the session. So both halves of the identity come from the
-    process that spawned it — the lane from its instance, the agent from its
-    executable name — and registration happens at startup like Claude's.
-    """
     from hardline_mcp import server
 
     db = tmp_path / "mb.db"
     monkeypatch.setenv("HARDLINE_DB", str(db))
-
     assert adapters.self_agent() == "codex"
-    assert adapters.lane_for("codex") == f"codex:{spawned_by_codex}"
-
-    server._announce_self()  # what main() does before serving
-    assert [s["lane"] for s in sessions.live(db_path=db)] == [
-        f"codex:{spawned_by_codex}"
-    ]
-
-    # And it can actually take the mail, which needs the agent as well as the
-    # lane: ownership is over whole recipients.
-    mailbox.send("claude", f"codex:{spawned_by_codex}", "ping", db_path=db)
-    got = await server.inbox(agent="codex")
-    assert [m["body"] for m in got["messages"]] == ["ping"]
-    assert got["messages"][0]["acked_at"], "consumable, not merely visible"
+    assert adapters.parent_lane_suffix() == spawned_by_codex
+    assert not adapters.held_lanes()
+    assert server._announce_self() is None
+    assert not sessions.live(db_path=db)
 
 
 def test_a_nested_agent_spawn_gets_no_lane(monkeypatch):
@@ -1042,7 +1024,9 @@ def test_a_nested_agent_spawn_gets_no_lane(monkeypatch):
             procid.Ancestor(pid + 1, "pwsh.exe", "outer"),
         ]
     )
-    assert adapters.derived_lane_suffix().endswith(".a1b2c3d4")
+    assert adapters.parent_lane_suffix().endswith(".a1b2c3d4")
+    assert adapters.self_agent() == "codex"
+    assert adapters.derived_lane_suffix() == ""
 
 
 def test_naming_an_ancestor_stays_off_the_hot_path(monkeypatch):
