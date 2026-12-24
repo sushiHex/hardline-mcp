@@ -470,3 +470,64 @@ def test_the_cli_prints_the_audit_of_the_named_store(tmp_path):
     assert run.returncode == 0, run.stderr
     assert '"db_path": ' in run.stdout and "mb.db" in run.stdout
     assert not (tmp_path / "elsewhere.db").exists()
+
+
+def test_verdicts_are_counted_by_agent_and_model(tmp_path):
+    db = tmp_path / "mb.db"
+
+    def job(result, model=None, verdict=None):
+        job_id = jobs.create(
+            agent="codex", requester="claude", label=None, request={"model": model}, db_path=db
+        )
+        jobs.mark_running(job_id, db_path=db)
+        jobs.finish(job_id, result=result, db_path=db)
+        if verdict:
+            jobs.rate(job_id, verdict, db_path=db)
+
+    job({"ok": True, "actual_model": "m"}, model="asked", verdict="changed")
+    job({"ok": True, "actual_model": "m"})
+    job({"ok": True, "actual_model": None}, model="m", verdict="wrong")
+    job({"ok": False}, model="m")
+    job({"ok": True}, verdict="confirmed")
+    jobs.create(agent="codex", requester="claude", label=None, request={}, db_path=db)
+
+    def entry(model, source, completed, changed, confirmed, wrong, not_completed):
+        return {
+            "agent": "codex",
+            "model": model,
+            "model_source": source,
+            "completed": completed,
+            "changed": changed,
+            "confirmed": confirmed,
+            "wrong": wrong,
+            "not_completed": not_completed,
+        }
+
+    assert report.report(db)["verdicts"] == [
+        entry(None, "unknown", 1, 0, 1, 0, 0),
+        entry("m", "reported", 2, 1, 0, 0, 0),
+        entry("m", "requested", 1, 0, 0, 1, 1),
+    ]
+
+
+def test_verdicts_on_a_store_without_the_column_are_zero(tmp_path):
+    db = tmp_path / "old.db"
+    raw = sqlite3.connect(db)
+    with raw:
+        raw.execute("CREATE TABLE jobs (agent TEXT, state TEXT, request TEXT, result TEXT)")
+        raw.execute("INSERT INTO jobs VALUES ('codex', 'completed', '{}', NULL)")
+    raw.close()
+
+    got = report.report(db)["verdicts"]
+    assert got == [
+        {
+            "agent": "codex",
+            "model": None,
+            "model_source": "unknown",
+            "completed": 1,
+            "changed": 0,
+            "confirmed": 0,
+            "wrong": 0,
+            "not_completed": 0,
+        }
+    ]
