@@ -10,7 +10,7 @@ from hardline_mcp import cli, mailbox, server
 @pytest.fixture
 def served(monkeypatch):
     calls = []
-    monkeypatch.setattr(server, "serve", lambda: calls.append("served"))
+    monkeypatch.setattr(server, "serve", lambda fronted: calls.append("served"))
     return calls
 
 

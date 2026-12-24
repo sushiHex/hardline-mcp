@@ -204,6 +204,12 @@ def _revisions(conn: sqlite3.Connection) -> dict[tuple, str]:
     return {(pid, key): revision for pid, key, revision in rows}
 
 
+def _identity(pid: Optional[int]) -> tuple[int, Optional[str]]:
+    """``(pid, key)`` of the process meant: this one, unless another is named."""
+    own = current_identity()
+    return own if pid is None or pid == own[0] else (pid, process_key(pid))
+
+
 def _live_work(conn: sqlite3.Connection, lane: str, probe: Callable[..., str] = None) -> list[dict]:
     """Unfinished jobs whose results are owed to ``lane``, held by a LIVE owner.
 
@@ -260,8 +266,7 @@ def drop_lane(
     process wrote, or the pinned ``thread``'s (``bindings.withdraw``), so a
     released name is not restored.
     """
-    pid = os.getpid() if pid is None else pid
-    key = current_identity()[1] if pid == os.getpid() else process_key(pid)
+    pid, key = _identity(pid)
     with closing(_connect(db_path)) as conn:
         with conn:
             bindings.withdraw(conn, lane=lane, pid=pid, key=key, thread=thread)
@@ -575,7 +580,7 @@ def _acquire(
     ranked: bool = False,
     binding=None,
 ) -> dict:
-    pid = os.getpid() if pid is None else pid
+    pid, key = _identity(pid)
     requested = tuple(dict.fromkeys(lanes))
     # ``binding`` settles the primary lane's thread binding in this
     # transaction: ("bind", thread) for a claim attributed to a pinned Codex
@@ -594,7 +599,6 @@ def _acquire(
             "contested": list(requested),
         }
     stamp = _iso(now_fn())
-    key = current_identity()[1] if pid == os.getpid() else process_key(pid)
     accepted, refused = [], []
     inherited = 0
     # Probed before the single writer is reserved, not while holding it: the
@@ -833,7 +837,7 @@ def unregister(*, pid: Optional[int] = None, db_path: Optional[Path] = None) -> 
     read either way - but a clean shutdown that says so keeps the registry
     honest between a session ending and anyone next looking.
     """
-    pid = os.getpid() if pid is None else pid
+    pid, _ = _identity(pid)
     with closing(_connect(db_path)) as conn:
         with conn:
             cur = conn.execute("DELETE FROM agent_sessions WHERE pid = ?", (pid,))

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/front.py",
+  "before": "            if self.owed or not self.ready:\n",
+  "after": "            if not self.ready:\n",
+  "tests": [
+    "tests/test_front.py::test_a_request_the_old_server_has_keeps_it"
+  ]
+}

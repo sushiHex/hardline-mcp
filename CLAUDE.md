@@ -39,7 +39,13 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
   connection its own stdio server as a worker, because Codex recovers an HTTP
   server and never a stdio one. The worker is told its identity (`_session_anchor`)
   rather than deriving it. See `docs/codex-bridge.md`.
-- `cli.py` picks the subcommand (serve / `watch` / `watch-codex` / `report` / `dash` / `bridge`) *before*
+- `front.py` is what a Claude session on a checkout starts: it keeps the agent's
+  pipes and swaps the server behind them when its branch moves and it holds
+  nothing (`server._offer_replacement`). Every record names the front
+  (`procid.serve_as`), so take this session's identity from
+  `procid.current_identity()`, never `os.getpid()`. See "A server that is
+  replaced while you work" in `docs/session-continuity.md`.
+- `cli.py` picks the subcommand (`serve` / `watch` / `watch-codex` / `report` / `dash` / `bridge`) *before*
   importing anything heavy, so the watchers never load `mcp` or `websockets`
   unless they need them.
 - `server.py` is **the only module that imports `mcp`**, but for `bridge.py`, which
@@ -115,9 +121,10 @@ Nearly every design decision here only makes sense against these three facts.
 session spawns its own server over stdio. There is no coordinator.
 
 **It is an editable install.** A process runs whatever the working tree said
-when it *spawned* — forever. So several different revisions of this code run
-against the same store simultaneously and indefinitely, and nothing restarts
-them together. A schema change is a change to a store that older code is still
+when it *spawned* — forever; only an idle Claude session's is swapped
+(`front.py`). So several different revisions of this code run against the same
+store simultaneously and indefinitely, and nothing restarts them together. A
+schema change is a change to a store that older code is still
 reading and writing.
 
 **The store is real.** It holds over 12,000 messages, hundreds of them unread,

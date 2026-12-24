@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "        above, hosts = chain[:4], chain[:3]\n",
+  "after": "        above, hosts = chain[:3], chain[:3]\n",
+  "tests": [
+    "tests/test_identity.py::test_a_posix_hardline_under_a_fronted_server_is_nested"
+  ]
+}

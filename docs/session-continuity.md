@@ -179,6 +179,23 @@ Deferred, as reporting nits:
 - `restored` lists lanes without their unread counts;
 - dismissing a name another live server holds does not say that server keeps it.
 
+## A server that is replaced while you work
+
+An agent keeps the stdio server it started until its user reconnects it, so a merged fix used to reach a session only then, and of 20 live servers 16 ran a two-day-old revision (2026-12-24). A Claude Code session on a checkout now starts a small process, the **front** (`front.py`), which keeps the agent's pipes and runs the real server behind them.
+
+- **The session is the front, in every record.** The server is told the front's pid and creation key and answers with them (`procid.serve_as`). Registry rows, job ownership, delivery facts and a Monitor's `--owner-pid` name the process that lives through a swap, so no lane is ever free, and two servers side by side are one holder.
+- **The offer.** Each minute (the first after a random wait) the server looks whether its branch moved. If it holds nothing that only it knows, it offers to be replaced, once per revision: no tool body running, no background job, no owed write, no claimed, awaited or declared name, no notice whose receipt is out, and no unread mail that a new server would announce again. Its wake rests meanwhile.
+- **The swap.** With every client request answered, the front starts a new server, replays the client's own `initialize` to it, and lets the old one go only when the new one has answered with the same protocol version and capabilities. Otherwise it ends the new one and the old one goes on. Requests that arrive meanwhile wait. The client then gets `notifications/tools/list_changed`.
+
+**What it is not.** It carries no state across: a session that holds something keeps its server and gets the `revision_note` as before. Codex, Hermes, the bridge's workers and a wheel install are served directly, and so is a Claude session whose wake is channel push or that has none. The front itself is the one part a swap does not renew, so what it and a server say to each other (`serve --session`, the offer) may be added to, never changed.
+
+**Which code runs.** Whatever the checkout holds at that moment, as for any new session, so keep unfinished work in a worktree. `hardline-mcp serve` turns it off.
+
+**Review record (gpt-6.3-astra, 2026-12-24, two rounds).** The first design registered the server itself. It was rejected: the lane was free between two servers, an armed Monitor died with the old pid, and the old server was gone before the new one had proven itself. Registering the front answers all three. The second round found that a new server which registers and then fails would have unregistered the session at exit, so a server behind a front never does; a reader prunes the row once the front is gone. Rejected from the second round:
+- *a request admitted after the offer can be cancelled, answered, and missed.* The offer and every answer leave on one ordered stream, so the front reads the offer first and still counts that request as unanswered;
+- *explicit resume and retire messages for the wake.* It rests longer than a swap can take, and the worst case is one repeated notice;
+- *checking the branch again at the swap.* A checkout switched in those milliseconds would load as it does on any reconnect.
+
 ## Operator note
 
 The left arrow moves a conversation easily by accident. `leftArrowOpensAgents: false` in `/config` disables it for foreground sessions; `/bg` remains a deliberate act.
