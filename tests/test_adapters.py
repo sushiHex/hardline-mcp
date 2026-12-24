@@ -743,7 +743,8 @@ def test_the_windows_sandbox_reaches_write_and_advisory(
     """Advisory builds an environment of its own; the decoy lands in it."""
     advisory_env = {"CODEX_HOME": str(tmp_path / "home"), "LOCALAPPDATA": REAL_LOCALAPPDATA}
     monkeypatch.setattr(
-        adapters, "_prepare_codex_advisory", lambda: (None, advisory_env, str(tmp_path))
+        adapters, "_isolate_codex",
+        lambda workdir: (None, advisory_env, str(tmp_path), str(tmp_path)),
     )
     calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     workdir = None if kwargs.get("mode") == "advisory" else str(tmp_path)
@@ -948,8 +949,10 @@ def test_advisory_denies_its_copy_of_the_codex_login_too(
     copy = tmp_path / "advisory" / "codex-home"
     copy.mkdir(parents=True)
     monkeypatch.setattr(
-        adapters, "_prepare_codex_advisory",
-        lambda: (None, {**os.environ, "CODEX_HOME": str(copy)}, str(tmp_path / "advisory")),
+        adapters, "_isolate_codex",
+        lambda workdir: (
+            None, {**os.environ, "CODEX_HOME": str(copy)}, str(tmp_path / "advisory"), str(tmp_path)
+        ),
     )
     calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     adapters.ask_codex("go", mode="advisory")
