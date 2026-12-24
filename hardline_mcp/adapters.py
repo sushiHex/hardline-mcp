@@ -43,6 +43,7 @@ import functools
 import hashlib
 import json
 import math
+import ntpath
 import os
 import re
 import secrets
@@ -399,14 +400,24 @@ _CODEX_NO_SECRET_ENV = ["-c", "shell_environment_policy.ignore_default_excludes=
 _CREDENTIAL_NAME = re.compile("KEY|SECRET|TOKEN", re.IGNORECASE)  # Codex's default excludes
 
 
+def _resolve(path: Path) -> Path:
+    """``path`` resolved, as Codex can be given it. Python leaves Windows' ``\\\\?\\``
+    prefix on a file that comes or goes meanwhile, as SQLite's -wal does, and
+    the ``?`` in it refused the call. It stays on a name that means another
+    file without it (one ending in a dot), which must be refused."""
+    real = str(path.resolve())
+    plain = re.sub(r"^\\\\\?\\(UNC\\|(?=[A-Za-z]:))", lambda m: r"\\" if m[1] else "", real)
+    return Path(plain if ntpath.abspath(plain) == plain else real)
+
+
 def _resolved(paths: list[Path]) -> list[Path]:
     """Every path resolved, together: each waits on Windows' mount manager, 20 ms
     or more, and there are about 80."""
     try:
         with ThreadPoolExecutor(16) as pool:
-            return list(pool.map(Path.resolve, paths))
+            return list(pool.map(_resolve, paths))
     except RuntimeError:  # at exit, which awaits running jobs, no pool takes work
-        return [path.resolve() for path in paths]
+        return [_resolve(path) for path in paths]
 
 
 def _codex_pin(

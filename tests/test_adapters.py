@@ -834,6 +834,24 @@ def test_a_relocated_store_is_denied_where_it_resolves(monkeypatch, windows, sec
     assert _denies(access, [tmp_path / "rel" / "mb.db"])
 
 
+@pytest.mark.parametrize(
+    "found, given",
+    [
+        ("\\\\?\\C:\\x\\mb.db-wal", "C:\\x\\mb.db-wal"),
+        ("\\\\?\\UNC\\host\\share\\mb.db-wal", "\\\\host\\share\\mb.db-wal"),
+        ("\\\\?\\Volume{1}\\mb.db-wal", "\\\\?\\Volume{1}\\mb.db-wal"),  # no plain name: refused
+        pytest.param(
+            "\\\\?\\C:\\x\\odd.", "\\\\?\\C:\\x\\odd.",
+            marks=pytest.mark.skipif(os.name != "nt", reason="Windows reads it as C:\\x\\odd"),
+        ),
+    ],
+    ids=["drive", "share", "volume", "dot"],
+)
+def test_a_file_that_comes_or_goes_while_resolved_is_named_plainly(monkeypatch, found, given):
+    monkeypatch.setattr(adapters.Path, "resolve", lambda self: adapters.Path(found))
+    assert adapters._resolved([adapters.Path("mb.db-wal")]) == [adapters.Path(given)]
+
+
 def test_a_job_running_at_exit_still_gets_its_denials(monkeypatch, windows, secret_home):
     """The exit awaits a running job, which may only now reach its sandbox,
     after the interpreter has stopped every pool from taking work."""
