@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/dash.py",
+  "before": "for r in read[\"jobs\"] or [] if r[\"child_key\"]}",
+  "after": "for r in read[\"jobs\"] or [] if r[\"child_pid\"]}",
+  "tests": [
+    "tests/test_dash.py::test_a_session_hosted_by_a_spawned_cli_is_temporary[keyless]"
+  ]
+}
