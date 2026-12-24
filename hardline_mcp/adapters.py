@@ -39,10 +39,10 @@ Only the executable is resolved this way; the fixed subcommand
 from __future__ import annotations
 
 import contextlib
-import functools
 import hashlib
 import json
 import math
+import ntpath
 import os
 import re
 import secrets
@@ -399,14 +399,24 @@ _CODEX_NO_SECRET_ENV = ["-c", "shell_environment_policy.ignore_default_excludes=
 _CREDENTIAL_NAME = re.compile("KEY|SECRET|TOKEN", re.IGNORECASE)  # Codex's default excludes
 
 
+def _resolve(path: Path) -> Path:
+    """``path`` resolved, as Codex can be given it. Python leaves Windows' ``\\\\?\\``
+    prefix on a file that comes or goes meanwhile, as SQLite's -wal does, and
+    the ``?`` in it refused the call. It stays on a name that means another
+    file without it (one ending in a dot), which must be refused."""
+    real = str(path.resolve())
+    plain = re.sub(r"^\\\\\?\\(UNC\\|(?=[A-Za-z]:))", lambda m: r"\\" if m[1] else "", real)
+    return Path(plain if ntpath.abspath(plain) == plain else real)
+
+
 def _resolved(paths: list[Path]) -> list[Path]:
     """Every path resolved, together: each waits on Windows' mount manager, 20 ms
     or more, and there are about 80."""
     try:
         with ThreadPoolExecutor(16) as pool:
-            return list(pool.map(Path.resolve, paths))
+            return list(pool.map(_resolve, paths))
     except RuntimeError:  # at exit, which awaits running jobs, no pool takes work
-        return [path.resolve() for path in paths]
+        return [_resolve(path) for path in paths]
 
 
 def _codex_pin(
@@ -2435,14 +2445,22 @@ def _strip_codex_api_overrides(env: dict[str, str]) -> None:
             env.pop(name, None)
 
 
-def _prepare_codex_advisory(clean: bool = False) -> tuple[dict | None, dict | None, str | None]:
-    """An isolated advisory context: ``(error, env, neutral_root)``.
+def _isolated(mode: str, context: str) -> bool:
+    """Whether a Codex call runs from a home of its own (``_isolate_codex``)."""
+    return mode == "advisory" or context == "clean"
+
+
+def _isolate_codex(
+    workdir: str | None,
+) -> tuple[dict | None, dict | None, str | None, str | None]:
+    """A Codex home of its own: ``(error, env, neutral_root, cwd)``.
 
     ChatGPT auth only, API-provider overrides stripped, and a temporary
-    CODEX_HOME holding nothing but ``auth.json``, beside an empty
-    ``workspace``. The caller removes ``neutral_root``. A ``clean`` context
-    gets the same home and no workspace: it runs in its own workdir.
+    CODEX_HOME holding nothing but ``auth.json``. The caller removes
+    ``neutral_root``. A clean context runs in its ``workdir``; advisory, which
+    has none, in an empty workspace beside the home.
     """
+    clean = workdir is not None
     env = dict(os.environ)
     if _codex_auth_mode(env) != "chatgpt":
         return {
@@ -2451,7 +2469,7 @@ def _prepare_codex_advisory(clean: bool = False) -> tuple[dict | None, dict | No
             "ChatGPT account authentication",
             "subscription_configured": False,
             "subscription_verified": None,
-        }, None, None
+        }, None, None, None
     _strip_codex_api_overrides(env)
     source_home = Path(env.get("CODEX_HOME") or (Path.home() / ".codex"))
     neutral_root = None
@@ -2460,7 +2478,8 @@ def _prepare_codex_advisory(clean: bool = False) -> tuple[dict | None, dict | No
         isolated_home = Path(neutral_root) / "codex-home"
         isolated_home.mkdir()
         if not clean:
-            (Path(neutral_root) / "workspace").mkdir()
+            workdir = str(Path(neutral_root) / "workspace")
+            os.mkdir(workdir)
         isolated_auth = isolated_home / "auth.json"
         shutil.copyfile(source_home / "auth.json", isolated_auth)
         try:
@@ -2474,9 +2493,9 @@ def _prepare_codex_advisory(clean: bool = False) -> tuple[dict | None, dict | No
             "ok": False,
             "error": f"failed to prepare isolated Codex {'clean' if clean else 'advisory'} "
             f"home: {exc}",
-        }, None, None
+        }, None, None, None
     env["CODEX_HOME"] = str(isolated_home)
-    return None, env, neutral_root
+    return None, env, neutral_root, workdir
 
 
 def _codex_catalog(
@@ -2495,14 +2514,11 @@ def _codex_catalog(
     advisory call will not see. Measured: an auth-only home refreshes the full
     account catalog in ~0.35s. A clean context does the same, in its workdir.
     """
-    neutral_root = None
-    if mode == "advisory" or context == "clean":
-        error, env, neutral_root = _prepare_codex_advisory(clean=context == "clean")
+    env, neutral_root, cwd = None, None, workdir
+    if _isolated(mode, context):
+        error, env, neutral_root, cwd = _isolate_codex(workdir if context == "clean" else None)
         if error is not None:
             return None, error["error"]
-        cwd = workdir if context == "clean" else str(Path(neutral_root) / "workspace")
-    else:
-        env, cwd = None, workdir
     try:
         run = _run_cmd(
             [_prefix_for("codex")[0], "debug", "models"],
@@ -2706,7 +2722,18 @@ def ask(agent: str, text: str) -> dict:
     return _run_agent_cmd(agent, _prefix_for(agent) + [text])
 
 
-def _parse_jsonl_events(output: str) -> tuple[list[dict], int, str | None]:
+class _Stream(NamedTuple):
+    """An agent's JSONL output: its ``events``, how many lines were damaged and
+    the first one's error, and the raw ``output``, which is the evidence when
+    the events do not hold an answer."""
+
+    output: str
+    events: list[dict]
+    malformed: int
+    first_error: str | None
+
+
+def _parse_jsonl_events(output: str) -> _Stream:
     """Parse newline-delimited JSON into events, tolerating a damaged line.
 
     Splits on ``\\n`` ONLY. ``str.splitlines()`` also splits on \\v \\f \\x1c
@@ -2722,8 +2749,6 @@ def _parse_jsonl_events(output: str) -> tuple[list[dict], int, str | None]:
     aborting: the agent's answer is almost always in a different line than the
     damaged one, so returning nothing loses far more than it protects. The
     count is surfaced to the caller so a silent partial parse is impossible.
-
-    Returns ``(events, malformed_count, first_error)``.
     """
     events: list[dict] = []
     malformed = 0
@@ -2742,12 +2767,10 @@ def _parse_jsonl_events(output: str) -> tuple[list[dict], int, str | None]:
             first_error = first_error or f"non-object event: {type(event).__name__}"
             continue
         events.append(event)
-    return events, malformed, first_error
+    return _Stream(output, events, malformed, first_error)
 
 
-def _unparsed_error(
-    label: str, malformed: int, first_error: str | None, output: str
-) -> dict:
+def _unparsed_error(label: str, stream: _Stream) -> dict:
     """Error for output that yielded no usable result, WITH evidence.
 
     The raw output used to be dropped on the floor here, which made a parse
@@ -2757,14 +2780,12 @@ def _unparsed_error(
     up the caller's context.
     """
     detail = (
-        f"invalid {label}: {first_error}"
-        if first_error
+        f"invalid {label}: {stream.first_error}"
+        if stream.first_error
         else (f"{label} ended without a completed reply")
     )
-    response: dict = {"ok": False, "error": detail}
-    if malformed:
-        response["malformed_lines"] = malformed
-    response.update(_raw_evidence(output))
+    response = _with_damage({"ok": False, "error": detail}, stream)
+    response.update(_raw_evidence(stream.output))
     return response
 
 
@@ -2795,14 +2816,14 @@ def _raw_evidence(output: str) -> dict:
     return evidence
 
 
-def _with_damage(response: dict, malformed: int) -> dict:
+def _with_damage(response: dict, stream: _Stream) -> dict:
     """Attach the damaged-line count to an already-failing response."""
-    if malformed:
-        response["malformed_lines"] = malformed
+    if stream.malformed:
+        response["malformed_lines"] = stream.malformed
     return response
 
 
-def _demote_if_damaged(response: dict, malformed: int, output: str) -> dict:
+def _demote_if_damaged(response: dict, stream: _Stream) -> dict:
     """Never report ``ok: True`` for a stream we could not fully read.
 
     Skipping a damaged line rescues the common case, but it cannot tell WHICH
@@ -2817,18 +2838,16 @@ def _demote_if_damaged(response: dict, malformed: int, output: str) -> dict:
     it is trustworthy. The undamaged path - the overwhelming majority - is
     completely unaffected.
     """
-    if not malformed:
+    if not stream.malformed:
         return response
-    demoted = dict(response)
-    demoted["ok"] = False
-    demoted["malformed_lines"] = malformed
+    demoted = _with_damage({**response, "ok": False}, stream)
     demoted["error"] = (
-        f"{malformed} unparseable line(s); recovered content may be incomplete "
+        f"{stream.malformed} unparseable line(s); recovered content may be incomplete "
         "or stale - see partial_reply"
     )
     if "reply" in demoted:
         demoted["partial_reply"] = demoted.pop("reply")
-    demoted.update(_raw_evidence(output))
+    demoted.update(_raw_evidence(stream.output))
     return demoted
 
 
@@ -2883,15 +2902,14 @@ def _demote_if_blind(response: dict, events: list[dict]) -> dict:
 
 
 def _parse_codex_jsonl(
-    output: str,
+    stream: _Stream,
     *,
     requested_model: str | None,
     requested_effort: str,
     subscription_configured: bool | None = None,
 ) -> dict:
     """Reduce Codex ``exec --json`` events to Hardline's stable reply shape."""
-    events, malformed, first_error = _parse_jsonl_events(output)
-
+    events = stream.events
     thread = next((e for e in events if e.get("type") == "thread.started"), {})
     terminal = next(
         (
@@ -2908,7 +2926,7 @@ def _parse_codex_jsonl(
                 "error": f"Codex turn failed: {detail or 'unknown error'}",
                 "thread_id": thread.get("thread_id"),
             },
-            malformed,
+            stream,
         )
 
     if terminal is not None and terminal.get("type") == "turn.failed":
@@ -2929,7 +2947,7 @@ def _parse_codex_jsonl(
         if isinstance(item.get("text"), str)
     ]
     if terminal is None or not messages:
-        return _unparsed_error("Codex JSONL", malformed, first_error, output)
+        return _unparsed_error("Codex JSONL", stream)
     response = {
         "ok": True,
         "reply": messages[-1],
@@ -2945,7 +2963,7 @@ def _parse_codex_jsonl(
         response["subscription_configured"] = subscription_configured
         # A local auth-file preflight is not post-call runtime evidence.
         response["subscription_verified"] = None
-    return _demote_if_damaged(_demote_if_blind(response, events), malformed, output)
+    return _demote_if_damaged(_demote_if_blind(response, events), stream)
 
 
 def _codex_auth_mode(env: dict[str, str]) -> str | None:
@@ -3306,30 +3324,27 @@ def _ask_codex_structured(
         # rejects it), and its own headless default drops out when the
         # configured approvals reviewer is AutoReview.
         argv += ["-c", 'approval_policy="never"']
-    if mode == "advisory":
-        error, child_env, neutral_root = _prepare_codex_advisory()
-        if error is not None:
-            return error
-        subscription_configured = True
-        run_cwd = str(Path(neutral_root) / "workspace")
-        skip_git_check = True
-        argv += ["--ignore-user-config", "--ignore-rules", "-C", run_cwd]
-    elif clean:
+    if clean:
         # First, before this call writes or runs anything (its home, its
         # probes): nothing it does is in the digest.
         try:
             recorded = _clean_discovery(workdir)
         except (OSError, ValueError) as exc:
             return {"ok": False, "error": f"clean context cannot record its workdir: {exc}"}
-        error, child_env, neutral_root = _prepare_codex_advisory(clean=True)
+    if _isolated(mode, context):
+        error, child_env, neutral_root, run_cwd = _isolate_codex(workdir)
         if error is not None:
             return error
         subscription_configured = True
+        argv += ["--ignore-user-config", "--ignore-rules"]
+    if clean:
         # The marker pinned too: a surviving layer could otherwise move the
         # project root above workdir, and with it the instructions that apply.
-        argv += ["--ignore-user-config", "--ignore-rules", "-c", 'project_root_markers=[".git"]']
+        argv += ["-c", 'project_root_markers=[".git"]']
     instructions = []
     if mode == "advisory":
+        skip_git_check = True
+        argv += ["-C", run_cwd]
         instructions.append(_CODEX_ADVISORY_DEVELOPER_INSTRUCTIONS)
     if attachment is not None:
         # Evidence from GitHub, so no reaching back out to the web for more;
@@ -3412,23 +3427,21 @@ def _ask_codex_structured(
     finally:
         if neutral_root:
             shutil.rmtree(neutral_root, ignore_errors=True)
-    # From the stream itself: the reduced result drops the thread id when a
-    # run times out or fails after its thread started.
-    started = _thread_started(run.get("reply") if run.get("ok") else run.get("_stdout"))
-    result = _codex_outcome(run, model, effort, subscription_configured)
+    stream = _stream_of(run)
+    result = _codex_outcome(run, stream, model, effort, subscription_configured)
     if no_docs and (recorded is None or recorded["discovered"]["expected"] is not None):
         result["instructions_note"] = _CODEX_NO_DOCS_NOTE
     if recorded is not None:
+        # From the stream itself: the reduced result drops the thread id when a
+        # run times out or fails after its thread started.
+        started = any(e.get("type") == "thread.started" for e in stream.events)
         result["context"] = _clean_report(recorded, child_env, no_docs, started)
     return result
 
 
-def _thread_started(output: str | None) -> bool:
-    events = _parse_jsonl_events(output or "")[0]
-    return any(e.get("type") == "thread.started" for e in events)
-
-
-def _codex_outcome(run: dict, model: str | None, effort: str, subscription_configured) -> dict:
+def _codex_outcome(
+    run: dict, stream: _Stream, model: str | None, effort: str, subscription_configured
+) -> dict:
     """One finished ``codex exec --json`` run as the call's result."""
     if not run.get("ok") and _CODEX_GIT_REFUSAL in (run.get("error") or ""):
         run["hint"] = (
@@ -3436,29 +3449,29 @@ def _codex_outcome(run: dict, model: str | None, effort: str, subscription_confi
             "tests for a repository): run write=True in one, or git init the workdir. "
             "Read-only runs are not refused."
         )
-    return _stream_outcome(
-        run,
-        functools.partial(
-            _parse_codex_jsonl,
-            requested_model=model,
-            requested_effort=effort,
-            subscription_configured=subscription_configured,
-        ),
+    parsed = _parse_codex_jsonl(
+        stream,
+        requested_model=model,
+        requested_effort=effort,
+        subscription_configured=subscription_configured,
     )
+    return _stream_outcome(run, stream, parsed)
 
 
-def _stream_outcome(run: dict, parse: "Callable[[str], dict]") -> dict:
-    """One finished streaming run as the call's result; ``parse`` reads its output.
-
-    A failed run's output is still the agent's own account, and possibly an
-    answer already paid for.
-    """
+def _stream_of(run: dict) -> _Stream:
+    """What a finished streaming run printed. A failed run's output is still the
+    agent's own account, and possibly an answer already paid for."""
     failed_output = run.pop("_stdout", "")
+    return _parse_jsonl_events((run.get("reply") if run.get("ok") else failed_output) or "")
+
+
+def _stream_outcome(run: dict, stream: _Stream, parsed: dict) -> dict:
+    """One finished streaming run as the call's result, given what its parser
+    made of ``stream``."""
     if run.get("ok"):
-        return _carry_process_telemetry(parse(run.get("reply", "")), run)
-    if not failed_output:
+        return _carry_process_telemetry(parsed, run)
+    if not stream.output:
         return run
-    parsed = parse(failed_output)
     if parsed.get("ok") and run.get("timed_out"):
         # The turn completed and the process then never exited, until a limit
         # stopped it: the answer is whole, so it is the result.
@@ -3466,7 +3479,7 @@ def _stream_outcome(run: dict, parse: "Callable[[str], dict]") -> dict:
     if "thread_id" not in parsed and "usage" not in parsed:
         # Nothing the agent ended with (``_unparsed_error``). The process error
         # alone said only "exit 1: ...", and the output it had was lost.
-        run.update(_raw_evidence(failed_output))
+        run.update(_raw_evidence(stream.output))
         return run
     # The stream's own account carries the real reason: Codex's turn.failed,
     # Claude's error result (a model Claude Code will not serve, say). But the
@@ -3524,7 +3537,7 @@ def _carry_process_telemetry(parsed: dict, run: dict) -> dict:
 
 
 def _parse_claude_stream(
-    output: str,
+    stream: _Stream,
     *,
     requested_model: str | None,
     requested_effort: str,
@@ -3537,15 +3550,14 @@ def _parse_claude_stream(
     different model. Claude Code does not echo effective effort, so that field
     remains ``None`` rather than pretending the requested value was honored.
     """
-    events, malformed, first_error = _parse_jsonl_events(output)
-
+    events = stream.events
     init = next(
         (e for e in events if e.get("type") == "system" and e.get("subtype") == "init"),
         {},
     )
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if result is None:
-        return _unparsed_error("Claude stream-json", malformed, first_error, output)
+        return _unparsed_error("Claude stream-json", stream)
 
     actual_model = None
     for event in events:
@@ -3603,7 +3615,7 @@ def _parse_claude_stream(
         response["error"] = (
             result.get("result") or result.get("subtype") or "Claude request failed"
         )
-    return _demote_if_damaged(response, malformed, output)
+    return _demote_if_damaged(response, stream)
 
 
 _CLAUDE_DISPATCH_LOCK = threading.Lock()
@@ -3981,15 +3993,14 @@ def _ask_claude_structured(
     finally:
         if neutral_cwd:
             shutil.rmtree(neutral_cwd, ignore_errors=True)
-    return _stream_outcome(
-        run,
-        functools.partial(
-            _parse_claude_stream,
-            requested_model=model,
-            requested_effort=effort,
-            require_base_subscription=mode == "advisory",
-        ),
+    stream = _stream_of(run)
+    parsed = _parse_claude_stream(
+        stream,
+        requested_model=model,
+        requested_effort=effort,
+        require_base_subscription=mode == "advisory",
     )
+    return _stream_outcome(run, stream, parsed)
 
 
 # Pushing a one-shot notice IS running text through the agent — same operation.

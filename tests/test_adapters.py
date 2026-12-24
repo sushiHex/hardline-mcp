@@ -743,7 +743,8 @@ def test_the_windows_sandbox_reaches_write_and_advisory(
     """Advisory builds an environment of its own; the decoy lands in it."""
     advisory_env = {"CODEX_HOME": str(tmp_path / "home"), "LOCALAPPDATA": REAL_LOCALAPPDATA}
     monkeypatch.setattr(
-        adapters, "_prepare_codex_advisory", lambda: (None, advisory_env, str(tmp_path))
+        adapters, "_isolate_codex",
+        lambda workdir: (None, advisory_env, str(tmp_path), str(tmp_path)),
     )
     calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     workdir = None if kwargs.get("mode") == "advisory" else str(tmp_path)
@@ -832,6 +833,24 @@ def test_a_relocated_store_is_denied_where_it_resolves(monkeypatch, windows, sec
     access = _access(calls[0]["cmd"])
     assert all(os.path.isabs(path) for path in access)
     assert _denies(access, [tmp_path / "rel" / "mb.db"])
+
+
+@pytest.mark.parametrize(
+    "found, given",
+    [
+        ("\\\\?\\C:\\x\\mb.db-wal", "C:\\x\\mb.db-wal"),
+        ("\\\\?\\UNC\\host\\share\\mb.db-wal", "\\\\host\\share\\mb.db-wal"),
+        ("\\\\?\\Volume{1}\\mb.db-wal", "\\\\?\\Volume{1}\\mb.db-wal"),  # no plain name: refused
+        pytest.param(
+            "\\\\?\\C:\\x\\odd.", "\\\\?\\C:\\x\\odd.",
+            marks=pytest.mark.skipif(os.name != "nt", reason="Windows reads it as C:\\x\\odd"),
+        ),
+    ],
+    ids=["drive", "share", "volume", "dot"],
+)
+def test_a_file_that_comes_or_goes_while_resolved_is_named_plainly(monkeypatch, found, given):
+    monkeypatch.setattr(adapters.Path, "resolve", lambda self: adapters.Path(found))
+    assert adapters._resolved([adapters.Path("mb.db-wal")]) == [adapters.Path(given)]
 
 
 def test_a_job_running_at_exit_still_gets_its_denials(monkeypatch, windows, secret_home):
@@ -930,8 +949,10 @@ def test_advisory_denies_its_copy_of_the_codex_login_too(
     copy = tmp_path / "advisory" / "codex-home"
     copy.mkdir(parents=True)
     monkeypatch.setattr(
-        adapters, "_prepare_codex_advisory",
-        lambda: (None, {**os.environ, "CODEX_HOME": str(copy)}, str(tmp_path / "advisory")),
+        adapters, "_isolate_codex",
+        lambda workdir: (
+            None, {**os.environ, "CODEX_HOME": str(copy)}, str(tmp_path / "advisory"), str(tmp_path)
+        ),
     )
     calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     adapters.ask_codex("go", mode="advisory")

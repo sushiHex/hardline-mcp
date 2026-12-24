@@ -1846,15 +1846,20 @@ def _read_head() -> tuple[str, str]:
     read, and a detached HEAD has no ref."""
     ref, revision = "", ""
     try:
-        head = (_GIT / "HEAD").read_text(encoding="utf-8").strip()
+        git = branches = _GIT
+        if git.is_file():  # a linked worktree: its own HEAD, the main checkout's branches
+            pointer = git.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip()
+            git = _GIT.parent / pointer
+            branches = git / (git / "commondir").read_text(encoding="utf-8").strip()
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
         if head.startswith("ref:"):
             ref = head.split(" ", 1)[1].strip()
-            target = _GIT / ref
+            target = branches / ref
             if target.exists():
                 revision = target.read_text(encoding="utf-8").strip()[:12]
             else:  # packed-refs, or a ref with no loose file
                 for line in (
-                    (_GIT / "packed-refs")
+                    (branches / "packed-refs")
                     .read_text(encoding="utf-8", errors="replace")
                     .splitlines()
                 ):

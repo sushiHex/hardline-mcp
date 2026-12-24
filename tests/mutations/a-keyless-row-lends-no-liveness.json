@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "            entry = _row_to_dict({**dict(row), \"process_key\": key}, probe)\n",
+  "after": "            entry = _row_to_dict(row, probe)\n",
+  "tests": [
+    "tests/test_sessions.py::test_two_instances_of_one_pid_are_listed_apart[-AA-listed2]",
+    "tests/test_sessions.py::test_two_instances_of_one_pid_are_listed_apart[-AB-listed3]"
+  ]
+}

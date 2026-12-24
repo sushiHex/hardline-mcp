@@ -1,0 +1,10 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        key = row[\"process_key\"] or newest.get(row[\"pid\"])\n",
+  "after": "        key = newest.get(row[\"pid\"])\n",
+  "tests": [
+    "tests/test_sessions.py::test_two_instances_of_one_pid_are_listed_apart[ABB-listed0]",
+    "tests/test_sessions.py::test_two_instances_of_one_pid_are_listed_apart[ABA-listed1]",
+    "tests/test_sessions.py::test_two_instances_of_one_pid_are_listed_apart[-AB-listed3]"
+  ]
+}

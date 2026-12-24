@@ -144,6 +144,10 @@ CREATE TABLE IF NOT EXISTS messages (
 -- finds work and wasteful for the far more common one that finds none: with
 -- ~26 sessions polling a shared mailbox, the empty reads dominate.
 CREATE INDEX IF NOT EXISTS messages_recipient_idx ON messages (recipient, acked_at);
+-- What dash asks every few seconds: the last hour, and each name's last call.
+CREATE INDEX IF NOT EXISTS messages_created_idx ON messages (created_at);
+CREATE INDEX IF NOT EXISTS messages_sender_idx ON messages (sender, created_at);
+CREATE INDEX IF NOT EXISTS messages_heard_idx ON messages (recipient, created_at);
 
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,

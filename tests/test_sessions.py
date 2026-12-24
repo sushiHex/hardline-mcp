@@ -343,6 +343,36 @@ def test_a_listing_probes_a_process_once_a_pass_however_many_lanes_it_holds(hold
     assert asked == [child.pid] * 2
 
 
+@pytest.mark.parametrize(
+    "keys, listed",
+    [
+        ("ABB", {"A": "a", "B": "bc"}),
+        ("ABA", {"A": "ac", "B": "b"}),
+        ("-AA", {"A": "abc"}),  # nothing says the keyless row is another's
+        ("-AB", {"A": "b", "B": "ac"}),
+        ("---", {None: "abc"}),
+    ],
+)
+def test_two_instances_of_one_pid_are_listed_apart(tmp_path, child, monkeypatch, keys, listed):
+    """While neither can be probed neither is known gone, and one entry would
+    give the newer process the older one's names."""
+    db = tmp_path / "mb.db"
+    sessions.register(agent="codex", lanes=["codex:a", "codex:b", "codex:c"], pid=child.pid, db_path=db)
+    with sqlite3.connect(db) as conn:
+        for lane, key in zip("abc", keys):
+            conn.execute(
+                "UPDATE agent_sessions SET process_key = ? WHERE lane = ?",
+                (None if key == "-" else key, f"codex:{lane}"),
+            )
+    conn.close()
+    # As the real probe answers when the creation time cannot be read.
+    monkeypatch.setattr(sessions, "instance_state", lambda pid, key: procid.UNKNOWN if key else procid.ALIVE)
+    live = sessions.live(db_path=db)
+    assert {s["process_key"]: "".join(lane[-1] for lane in s["lanes"]) for s in live} == listed
+    assert len(live) == len(listed)
+    assert all(s["liveness"] == (procid.UNKNOWN if s["process_key"] else procid.ALIVE) for s in live)
+
+
 def test_registration_still_refreshes_a_lane_this_process_already_holds(tmp_path):
     """Its own row is not a conflict, or every heartbeat would refuse itself."""
     db = tmp_path / "mb.db"

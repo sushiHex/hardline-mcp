@@ -723,19 +723,26 @@ def _group(rows: list[sqlite3.Row], probe: Callable[..., str]) -> list[dict]:
     claimed - while ``lanes`` is everything it can still consume. Reporting
     only the current one is what let a renamed session's old lane read as
     unheld.
+
+    Two creation keys under one pid are two processes, both listed while
+    neither can be probed. A row with no key goes with the newest of them:
+    nothing says which it is.
     """
-    by_pid: dict[int, dict] = {}
-    for row in sorted(rows, key=lambda r: (r["pid"], r["seq"])):
-        entry = by_pid.get(row["pid"])
+    rows = sorted(rows, key=lambda r: (r["pid"], r["seq"]))
+    newest = {r["pid"]: r["process_key"] for r in rows if r["process_key"]}
+    by_identity: dict[tuple, dict] = {}
+    for row in rows:
+        key = row["process_key"] or newest.get(row["pid"])
+        entry = by_identity.get((row["pid"], key))
         if entry is None:
-            entry = _row_to_dict(row, probe)
+            entry = _row_to_dict({**dict(row), "process_key": key}, probe)
             entry["lanes"] = []
-            by_pid[row["pid"]] = entry
+            by_identity[row["pid"], key] = entry
         entry["lanes"].append(row["lane"])
         # Rows are in seq (claim) order, so the last one wins as the current name.
         entry["lane"] = row["lane"]
         entry["label"] = row["label"]
-    return sorted(by_pid.values(), key=lambda e: (e["started_at"], e["pid"]))
+    return sorted(by_identity.values(), key=lambda e: (e["started_at"], e["pid"]))
 
 
 def live(
