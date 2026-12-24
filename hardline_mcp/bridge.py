@@ -198,10 +198,11 @@ def install(port: int) -> int:
         return made.returncode
     _run_task()
     helper = shutil.which("hardline-mcp") or "C:/absolute/path/to/hardline-mcp.exe"
+    command = f'"{helper}" bridge --headers --port {port}'
     print(
         f"Installed the task {TASK}. In ~/.codex/config.toml, [mcp_servers.hardline] becomes:\n\n"
         f'url = "http://{HOST}:{port}/mcp"\n'
-        f"http_headers_helper = '\"{helper}\" bridge --headers --port {port}'\n\n"
+        f"http_headers_helper = {json.dumps(command, ensure_ascii=False)}\n\n"
         "Replace its command, and move each of its env settings to --env NAME=VALUE there.\n"
         f"To remove the task: schtasks /end /tn {TASK}, then schtasks /delete /tn {TASK}"
     )

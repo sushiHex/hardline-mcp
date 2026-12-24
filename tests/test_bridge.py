@@ -334,6 +334,23 @@ def test_the_task_is_offered_again_every_minute_and_never_twice():
     assert found["Arguments"] == "-m hardline_mcp.cli bridge --port 9"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the installer is Windows only")
+def test_install_quotes_apostrophes_in_the_helper_path(monkeypatch, capsys):
+    from unittest.mock import Mock
+
+    tomllib = pytest.importorskip("tomllib")
+    helper = r"C:\Users\O'Neil\My Tools\hardline-mcp.exe"
+    monkeypatch.setattr(bridge.shutil, "which", lambda name: helper)
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0)))
+    monkeypatch.setenv("USERDOMAIN", "PC")
+    monkeypatch.setenv("USERNAME", "tester")
+
+    assert bridge.install(8766) == 0
+    settings = capsys.readouterr().out.split("\n\n")[1]
+    command = tomllib.loads(settings)["http_headers_helper"]
+    assert command == f'"{helper}" bridge --headers --port 8766'
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the refusal is for other systems")
 def test_install_is_refused_where_there_is_no_task_scheduler(monkeypatch):
     monkeypatch.setattr(subprocess, "run", None)
