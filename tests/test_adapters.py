@@ -853,6 +853,13 @@ def test_a_file_that_comes_or_goes_while_resolved_is_named_plainly(monkeypatch, 
     assert adapters._resolved([adapters.Path("mb.db-wal")]) == [adapters.Path(given)]
 
 
+def test_a_file_deleted_while_resolved_is_resolved_again(monkeypatch):
+    """MXC cannot start over a denial of $Extend\\$Deleted."""
+    answers = ["\\\\?\\C:\\$Extend\\$Deleted\\0012", "C:\\x\\mb.db-wal"]
+    monkeypatch.setattr(adapters.Path, "resolve", lambda self: adapters.Path(answers.pop(0)))
+    assert adapters._resolved([adapters.Path("mb.db-wal")]) == [adapters.Path("C:\\x\\mb.db-wal")]
+
+
 def test_a_job_running_at_exit_still_gets_its_denials(monkeypatch, windows, secret_home):
     """The exit awaits a running job, which may only now reach its sandbox,
     after the interpreter has stopped every pool from taking work."""
