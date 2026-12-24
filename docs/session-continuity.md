@@ -140,6 +140,8 @@ Restored names form a run below the explicit claims, in durable order. The addre
 
 So quitting and resuming a Codex session keeps its old hardline server, and its old code. Seen 2026-10-20: two top-level servers had run 2026-10-15's code for five days through daily use. A restored name returns when the server is replaced this way.
 
+**A server that dies mid-session is not replaced over stdio** (seen 2026-12-22). Behind [the Codex bridge](codex-bridge.md) the next call starts another, which restores the thread's names as above.
+
 **Embedded sessions (`--no-daemon`) are replaced at every relaunch.** Reloaded has launched every Codex tab with `--no-daemon` since 2026-10-24, so the TUI hosts its own servers and none of the above applies: each relaunch ends every top-level server and starts a new one, on the working tree's current code. On 2026-10-27 all 34 live servers had started on or after 2026-10-25. An idle resumed thread's names then wait for its first hardline call ("What it does not do", above), or, with the `SessionStart` hook configured, for its first turn: the hook pins the new server and restores the names before the model is asked anything. One thing often makes that call: a notice the old server queued is durable in Codex's queue, so it starts on the resumed, idle thread, and its `inbox` call pins the new server, which then restores the names. Seen 2026-10-25T23:02Z: retro's resumed thread received the old server's notice 1 s after the new server started, and that call pinned it. Otherwise only the `SessionStart` hook mitigates it, at the first turn. Evidence of it costing anything would be `unread_mail` listing a name bound in `thread_names` with no holder past the grace; on 2026-10-27 both bound names were held, with nothing unread.
 
 **Design record.** The design took nine review rounds. Two first designs were rejected: restoring from `lane_hints`, which are lossy advice; and a writer-scoped table, where a stale binding survived a takeover. Seven Fable/Astra rounds followed, recorded in `research/codex-names/`. What changed shape along the way:
@@ -161,7 +163,7 @@ Astra approved round 7 with seven must-fix changes, applied in the build:
 The implementation was then reviewed by both, and Astra reviewed the fixes once more. What the reviews found, and where it stands:
 - **Adoption without the ownership rule, fixed.** A name already held here skipped the rule and its registry grant, though held here is memory, not a grant. Every candidate is now checked and granted.
 - **Publication, fixed.** It is prepared before the commit and published origins first, each origins set rebound whole, so a fault part way leaves names unlisted rather than listed without their origin. The next attempt then adopts them again. An explicit claim of such a name before the repair clears its leftover origin, so it stays explicit.
-- **Missing table, fixed.** A store with no binding table reports `no binding table`.
+- **Missing table, superseded.** A store with no binding table once reported `no binding table`. Opening a store now creates any table it lacks (`mailbox._connect`), so one an older revision rebuilt reads as having no bindings, which is true of it: those recorded before went with the old file.
 
 Regressions, each with a `names-*` mutation case, cover:
 - contested and grant-less adoption;

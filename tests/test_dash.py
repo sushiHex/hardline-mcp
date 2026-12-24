@@ -181,6 +181,30 @@ def test_traffic_is_split_by_the_agent_that_placed_the_call(tmp_path):
     assert dash.state(db)["traffic_unanswered"][-1] == 2  # only the calls nobody answered
 
 
+def test_no_refresh_walks_the_whole_mail_table(tmp_path, monkeypatch):
+    """The page refreshes every few seconds, and the mail is never deleted.
+    Only the newest calls are read from the table itself, from its end."""
+    db = _store(tmp_path)
+    asked, connect = [], sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(asked.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    dash.state(db)
+    monkeypatch.undo()
+    with sqlite3.connect(db) as conn:
+        walks = [
+            sql for sql in asked if sql.startswith("SELECT") and "FROM messages" in sql
+            for step in conn.execute(f"EXPLAIN QUERY PLAN {sql}")
+            if step[3] in ("SCAN messages", "SCAN TABLE messages")
+        ]
+    conn.close()
+    assert len(walks) == 1 and "ORDER BY id DESC LIMIT" in walks[0], walks
+
+
 def test_the_store_is_opened_read_only(tmp_path, monkeypatch):
     opened = []
     real = sqlite3.connect
@@ -250,7 +274,8 @@ def test_a_request_names_one_known_span():
 @pytest.fixture
 def served(tmp_path):
     server = dash.serve(_store(tmp_path), 0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # A short poll: shutdown() waits for the loop's next look at its flag.
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     yield server.server_address[1]
     server.shutdown()

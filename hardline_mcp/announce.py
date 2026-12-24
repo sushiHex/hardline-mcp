@@ -95,6 +95,11 @@ class Announcer:
     def arm(self, client: dict) -> None:
         """Called once the client is known to be this one's. Memory only."""
 
+    def _note(self, line: str) -> None:
+        """Queue ``line`` for the poll thread to log. Not for callers holding ``_lock``."""
+        with self._lock:
+            self._notes.append(line)
+
     # ── evidence ─────────────────────────────────────────────────────────────
 
     def declare(self) -> None:
@@ -357,8 +362,7 @@ class Announcer:
                         self.unsettled(nonce, f"{type(exc).__name__}: {exc}")
                 delay = self.poll_s
             except Exception as exc:  # noqa: BLE001 - isolation is the point
-                with self._lock:
-                    self._notes.append(f"{self.transport} wake {type(exc).__name__}: {exc}")
+                self._note(f"{self.transport} wake {type(exc).__name__}: {exc}")
                 delay = min(delay * 2, channel.MAX_BACKOFF_S)
             await anyio.sleep(delay)
 

@@ -76,8 +76,8 @@ NOTES = [
     "thread's running turn to end, which this report cannot see",
 ]
 
-# Each section's rows, read in the snapshot. None marks a table current code
-# creates on use and this store never had.
+# Each section's rows, read in the snapshot. None marks a table this store lacks:
+# an older revision built it, and no current server has opened it since.
 _READS = {
     "sessions": "SELECT pid, process_key, lane, host_pid, host_key, cwd, started_at"
     " FROM agent_sessions ORDER BY pid, seq",
@@ -103,7 +103,7 @@ _READS = {
     # Arrival times only, compared with each wake's last notice; never shown.
     "waiting": "SELECT recipient, created_at FROM messages WHERE acked_at IS NULL",
 }
-_CREATED_ON_USE = {
+_MAY_BE_ABSENT = {
     "pushes": "push_delivery",
     "routes": "codex_routes",
     "revisions": "process_revisions",
@@ -150,7 +150,7 @@ def _snapshot(db: Path) -> dict:
         tables = {r[0] for r in conn.execute(tables_sql)}
         read = {}
         for name, sql in _READS.items():
-            table = _CREATED_ON_USE.get(name)
+            table = _MAY_BE_ABSENT.get(name)
             if table and table not in tables:
                 read[name] = None
                 continue
@@ -447,13 +447,8 @@ def _parse(stamp: Optional[str]) -> Optional[datetime]:
 
 def _age_days(created_at: str, now: datetime) -> Optional[int]:
     """Whole days from a stored timestamp to ``now``; None if it does not parse."""
-    try:
-        then = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
-    if then.tzinfo is None:
-        then = then.replace(tzinfo=timezone.utc)
-    return max((now - then).days, 0)
+    then = _parse(created_at)
+    return None if then is None else max((now - then).days, 0)
 
 
 def _unread_mail(unread: list, sessions: list, *, now: datetime, probe: Callable) -> dict:
@@ -499,13 +494,14 @@ def _unread_mail(unread: list, sessions: list, *, now: datetime, probe: Callable
         key=lambda e: (e["newest"] or "", e["recipient"]), reverse=True,
     )
     lanes = held + unheld
-    on_registered = sum(e["unread"] for e in lanes if e["holder"] in registered)
-    other = sum(e["unread"] for e in lanes) - on_registered
+    on_registered = sum(e["unread"] for e in held)
+    other = sum(e["unread"] for e in unheld)
+    on_bare = sum(e["unread"] for e in bare)
     return {
-        "total_unread": on_registered + other + sum(e["unread"] for e in bare),
+        "total_unread": on_registered + other + on_bare,
         "on_registered_lanes": on_registered,
         "on_other_lanes": other,
-        "on_bare_names": sum(e["unread"] for e in bare),
+        "on_bare_names": on_bare,
         "lanes": lanes[:SAMPLE],
         "lanes_not_shown": max(len(lanes) - SAMPLE, 0),
         "bare": bare[:SAMPLE],

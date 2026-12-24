@@ -6,33 +6,12 @@ and when the subagent ended they were stranded; the Claude sender had been
 told only ``recipient_delivery: "unknown"``.
 """
 
-import sqlite3
-from contextlib import closing
-
 import anyio
 import pytest
 
-from hardline_mcp import codex_queue, delivery, mailbox, procid, server
+from hardline_mcp import codex_queue, delivery, mailbox, server
 from test_codex_queue import OTHER, Queue, Steer, call, codex, lane, meta  # noqa: F401 - fixture
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-def _route_row() -> dict:
-    """This process's ``codex_routes`` row as stored, or nothing."""
-    pid, key = procid.current_identity()
-    with closing(sqlite3.connect(mailbox._resolve_db(None))) as conn:
-        conn.row_factory = sqlite3.Row
-        try:
-            row = conn.execute(
-                "SELECT * FROM codex_routes WHERE pid = ? AND process_key = ?", (pid, key)
-            ).fetchone()
-        except sqlite3.OperationalError:
-            row = None
-    return dict(row) if row is not None else {}
+from test_codex_route_facts import facts
 
 
 async def _until(check, timeout=5.0):
@@ -47,8 +26,8 @@ async def test_a_sender_is_told_a_subagents_wake_is_not_armed(lane):
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, Queue())
         await call(wire, thread=OTHER, source="subagent")
-        await _until(lambda: _route_row().get("last_route") == delivery.NOT_TOP_LEVEL)
-        assert _route_row().get("last_route_reason") == "thread_source 'subagent'"
+        await _until(lambda: facts().get("last_route") == delivery.NOT_TOP_LEVEL)
+        assert facts().get("last_route_reason") == "thread_source 'subagent'"
         sent = await server.send(from_agent="claude", to_agent=lane, message="hi")
         assert sent["recipient_delivery"] == "not_top_level"
         note = sent.get("recipient_note") or ""
@@ -134,13 +113,13 @@ async def test_an_unpinned_shape_is_stored_and_a_pin_clears_it(lane):
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
         await call(wire, thread=OTHER, source=None)
-        await _until(lambda: (_route_row().get("last_route_reason") or "").startswith("unpinned: "))
-        assert _route_row().get("last_route") is None
+        await _until(lambda: (facts().get("last_route_reason") or "").startswith("unpinned: "))
+        assert facts().get("last_route") is None
         sent = await server.send(from_agent="claude", to_agent=lane, message="hi")
         assert sent["recipient_delivery"] == "unknown", "a shape is no evidence of either"
         await call(wire)
         await queue.wait(1)  # pinned: the waiting mail is announced
-        await _until(lambda: not (_route_row().get("last_route_reason") or "").startswith("unpinned"))
+        await _until(lambda: not (facts().get("last_route_reason") or "").startswith("unpinned"))
         tg.cancel_scope.cancel()
 
 
@@ -162,11 +141,11 @@ async def test_a_top_level_call_after_a_subagents_clears_the_stored_mark(lane):
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
         await call(wire, thread=OTHER, source="subagent")
-        await _until(lambda: _route_row().get("last_route") == delivery.NOT_TOP_LEVEL)
+        await _until(lambda: facts().get("last_route") == delivery.NOT_TOP_LEVEL)
         await call(wire)
         # Before any notice could write a route over it: the pin itself clears it.
-        await _until(lambda: _route_row() and _route_row().get("last_route") is None)
-        assert _route_row().get("last_route_reason") is None
+        await _until(lambda: facts() and facts().get("last_route") is None)
+        assert facts().get("last_route_reason") is None
         mailbox.send("claude", lane, "one")
         await queue.wait(1)
         tg.cancel_scope.cancel()

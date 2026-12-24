@@ -14,23 +14,9 @@ import anyio
 import pytest
 
 from hardline_mcp import adapters, announce, channel, claude_inbox, mailbox, procid, server
-from test_channel import LANE, is_push, serving
+from test_channel import LANE, is_push, serving, store  # noqa: F401 - fixture
 
 INBOX = claude_inbox.Inbox(r"\\.\pipe\LOCAL\cc-msg-test", "t" * 64)
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
-def store(monkeypatch, tmp_path, in_session):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    assert server._announce_self() == LANE
-    yield
-    channel._pusher = None
-    announce.install()
 
 
 class Posts:

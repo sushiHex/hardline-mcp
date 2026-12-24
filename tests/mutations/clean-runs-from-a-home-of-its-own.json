@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "        error, child_env, neutral_root = _prepare_codex_advisory(clean=True)\n",
-  "after": "        error, child_env, neutral_root = None, None, None\n",
+  "before": "        error, child_env, neutral_root, run_cwd = _isolate_codex(workdir)\n",
+  "after": "        error, child_env, neutral_root, run_cwd = (\n            (None, None, None, workdir) if clean else _isolate_codex(workdir)\n        )\n",
   "tests": [
     "tests/test_codex_clean_context.py::test_clean_runs_in_the_workdir_from_a_home_of_its_own"
   ]

@@ -50,6 +50,7 @@ from . import (
     jobs,
     mailbox,
     procid,
+    package_version,
     sessions,
     watch,
 )
@@ -82,7 +83,7 @@ CodexContext = Literal["default", "clean"]
 GithubTools = Literal["none", "read"]
 
 # ask_*_async fire real ask_claude/ask_codex subprocess calls (each bounded by
-# its own _CLAUDE_TIMEOUT_S/_CODEX_TIMEOUT_S) in the background.
+# adapters._timeout_for and _idle_for) in the background.
 # A bare `threading.Thread` per call has no ceiling - repeated dispatches (a
 # runaway caller, or several concurrent write=True requests) would pile up
 # unbounded concurrent agent subprocesses. Route through a small fixed-size
@@ -264,10 +265,9 @@ def _settled_job(job_id: str) -> dict | None:
     return jobs.get(job_id)
 
 
-def _cancelled_result(
-    job_id: str, *, label=None, routing=None, model_resolution=None
-) -> dict:
+def _cancelled_result(job_id: str, label: str | None, request: dict | None) -> dict:
     """One result shape for cancellation before the adapter starts."""
+    request = request or {}
     result = {
         "ok": False,
         "error": "job was cancelled before it started",
@@ -276,10 +276,9 @@ def _cancelled_result(
     }
     if label is not None:
         result["label"] = label
-    if routing is not None:
-        result["routing"] = routing
-    if model_resolution:
-        result["model_resolution"] = model_resolution
+    for key in ("routing", "model_resolution"):
+        if request.get(key) is not None:
+            result[key] = request[key]
     return result
 
 
@@ -296,13 +295,7 @@ def _retire_cancelled_jobs() -> None:
             continue
         job = jobs.get(job_id, db_path=db_path)
         if job and job["state"] == jobs.CANCELLED and future.cancel():
-            request = job.get("request") or {}
-            cancelled = _cancelled_result(
-                job_id,
-                label=job["label"],
-                routing=request.get("routing"),
-                model_resolution=request.get("model_resolution"),
-            )
+            cancelled = _cancelled_result(job_id, job["label"], job["request"])
             # The future is cancelled now, so nothing else will write this.
             _owe(db_path, job_id, functools.partial(jobs.finish, job_id, result=cancelled, db_path=db_path))
 
@@ -403,14 +396,9 @@ def _drain_async_executor_at_exit() -> None:
     claimed its future first runs it as usual; a future cancelled by request
     has already left ``_pending_jobs``.
 
-    Registered through threading's registry, not ``atexit``: verified
-    empirically that ``threading._shutdown()`` (where ThreadPoolExecutor's
-    own joining hook lives) runs *before* ``atexit`` callbacks, so an
-    ``atexit`` registration here is a silent no-op - the join has already
-    happened by the time it fires. Registering after ``concurrent.futures``
-    is imported puts this ahead of that hook, since the registry is LIFO.
-    The API is private, so treat its absence on some future Python as
-    merely losing this optimization rather than an import-time crash.
+    Called by ``serve`` as it returns, not from ``atexit``: the interpreter
+    joins the pool's workers before it runs ``atexit`` callbacks, so there this
+    would come after the wait it exists to shorten.
     """
     with _pending_jobs_lock:
         pending = list(_pending_jobs.items())
@@ -428,26 +416,13 @@ def _exit_write(db_path: Path, job_id: str) -> Callable[[], None]:
 
     def write() -> None:
         job = jobs.get(job_id, db_path=db_path) or {}
-        request = job.get("request") or {}
-        result = _cancelled_result(
-            job_id,
-            label=job.get("label"),
-            routing=request.get("routing"),
-            model_resolution=request.get("model_resolution"),
-        )
+        result = _cancelled_result(job_id, job.get("label"), job.get("request"))
         if job.get("state") != jobs.CANCELLED:
             del result["cancelled_before_start"]
             result["error"] = "server exited before the job started"
         _unstarted_write(db_path, job_id, result)()
 
     return write
-
-
-_register_threading_atexit = getattr(threading, "_register_atexit", None)
-if _register_threading_atexit is not None:  # pragma: no branch - present on 3.10+
-    _register_threading_atexit(_drain_async_executor_at_exit)
-else:  # pragma: no cover - only on a Python that dropped the private hook
-    atexit.register(_drain_async_executor_at_exit)
 
 
 async def _in_thread(fn, *args, limiter=None, **kwargs):
@@ -626,8 +601,7 @@ def _heartbeat() -> None:
     now = time.monotonic()
     if _last_heartbeat and now - _last_heartbeat[-1] < _HEARTBEAT_S:
         return
-    _last_heartbeat.append(now)
-    del _last_heartbeat[:-1]
+    _last_heartbeat[:] = [now]
     _announce_self()
     _fulfil_pending()
 
@@ -949,7 +923,7 @@ def _send_impl(from_agent: str, to_agent: str, message: str, deliver: bool) -> d
     # "Stored" is not "delivered". A recipient whose pushes go unreceipted is
     # not seeing them, and a sender reading only ok:true could not know.
     if ":" in to_agent:
-        try:
+        try:  # its own read: one that failed for the advice may answer here
             holders = sessions.holders(to_agent)
         except Exception:  # noqa: BLE001 - never fail a send over reporting
             holders = []
@@ -1038,8 +1012,9 @@ def _consume(operation, *args, **kwargs):
 
         def verify(conn):
             try:
-                granted = sessions.granted(adapters.owned_recipients(), conn=conn)
-                if set(adapters.owned_recipients()) - set(granted):
+                mine = adapters.owned_recipients()
+                granted = sessions.granted(mine, conn=conn)
+                if set(mine) - set(granted):
                     _registration_failure[:] = [
                         "lane ownership is contested or unavailable"
                     ]
@@ -1451,10 +1426,7 @@ def _restore_policy(thread: str | None) -> str | None:
         return f"this process is {agent!r}"
     if procid.current_identity()[1] is None:
         return "no process identity"
-    host = adapters.host_identity()
-    if host.get("host_pid") is not None and procid.instance_state(
-        host["host_pid"], host.get("host_key")
-    ) == procid.DEAD:
+    if sessions.host_state(adapters.host_identity()) == procid.DEAD:
         return "launching host exited"
     return None
 
@@ -1502,10 +1474,6 @@ def _restore_attempt() -> None:
         held=adapters.owned_recipients(agent),
         pending=adapters.qualify(agent, adapters.pending_claims()),
     )
-    if rows is None:
-        with _identity_lock:
-            _restoration["policy"], _restoration["failure"] = "no binding table", None
-        return
     outcomes = {r["lane"]: (r["outcome"], r["reason"]) for r in rows if r["outcome"] != "candidate"}
     candidates = [r for r in rows if r["outcome"] == "candidate"]
     with _identity_lock:
@@ -1578,6 +1546,11 @@ def _restoration_report() -> dict | None:
     return report
 
 
+def _not_admitted(error: str, **extra) -> dict:
+    """An async request refused before any job exists."""
+    return {"ok": False, "accepted": False, "dispatched": False, "error": error, **extra}
+
+
 def _continuity_refusal(from_agent: str, recipient: str) -> tuple[dict | None, str | None]:
     """``(refusal, note)`` for an async dispatch on a pinned Codex server.
     Caller holds ``_identity_lock`` from recipient selection to ``jobs.create``.
@@ -1593,27 +1566,18 @@ def _continuity_refusal(from_agent: str, recipient: str) -> tuple[dict | None, s
         return None, None
     local = adapters.self_agent() or "codex"
     if adapters.base_agent(from_agent) != local:
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": (
-                f"from_agent {from_agent!r} is not this session's identity ({local!r}); "
-                "its result would go to a lane this session does not read"
-            ),
-        }, None
+        return _not_admitted(
+            f"from_agent {from_agent!r} is not this session's identity ({local!r}); "
+            "its result would go to a lane this session does not read"
+        ), None
     if adapters.claimed_lanes() or adapters.reproducible_lane_suffix():
         return None, None
     try:
         unheld = bindings.unheld(thread, f"{local}:", adapters.owned_recipients(local))
     except Exception as exc:  # noqa: BLE001 - a read that failed is not "none"
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "retryable": True,
-            "error": f"could not read this thread's names: {type(exc).__name__}: {exc}",
-        }, None
+        return _not_admitted(
+            f"could not read this thread's names: {type(exc).__name__}: {exc}", retryable=True
+        ), None
     if not unheld:
         note = (
             f"The result goes to {recipient!r}, this server's own lane, which a later "
@@ -1623,20 +1587,15 @@ def _continuity_refusal(from_agent: str, recipient: str) -> tuple[dict | None, s
         return None, note
     names = [{"lane": row["lane"], "why": _why(row["lane"])} for row in unheld]
     first = names[0]["lane"].split(":", 1)[1]
-    return {
-        "ok": False,
-        "accepted": False,
-        "dispatched": False,
-        "retryable": True,
-        "unheld_names": names,
-        "error": (
-            "this thread's names are not held by this server yet: "
-            + ", ".join(n["lane"] for n in names)
-            + ". Retry after the next restoration poll; register_session(label=...) "
-            f"gives this server a name of its own; release_session(label={first!r}) "
-            "forgets that name for this thread."
-        ),
-    }, None
+    return _not_admitted(
+        "this thread's names are not held by this server yet: "
+        + ", ".join(n["lane"] for n in names)
+        + ". Retry after the next restoration poll; register_session(label=...) "
+        f"gives this server a name of its own; release_session(label={first!r}) "
+        "forgets that name for this thread.",
+        retryable=True,
+        unheld_names=names,
+    ), None
 
 
 # ── names held before ────────────────────────────────────────────────────────
@@ -1856,9 +1815,6 @@ async def register_session(
     )
 
 
-_revision_cache: list[tuple[str, str]] = []  # (branch ref or "", revision or "") at spawn
-
-
 def _code_revision() -> str | None:
     """Git revision of the tree this process was spawned from, if readable.
 
@@ -1872,16 +1828,17 @@ def _code_revision() -> str | None:
     Read straight from .git rather than by shelling out: this is a diagnostic
     on a stdio server, and it must not cost a subprocess or ever raise.
 
-    Captured at IMPORT (see below), not on first use. Computing it lazily
+    Captured at IMPORT (``_spawn_head``), not on first use. Computing it lazily
     reported the tree as it stood when somebody first asked - so a process
     spawned on one revision and first queried after a checkout confidently
     named the wrong one, and then cached that. Under an editable install, where
     telling two running revisions apart is the entire point, a lazily-read
     answer is worse than none.
     """
-    if not _revision_cache:
-        _revision_cache.append(_read_head())
-    return _revision_cache[0][1] or None
+    return _spawn_head[1] or None
+
+
+_GIT = Path(__file__).resolve().parent.parent / ".git"
 
 
 def _read_head() -> tuple[str, str]:
@@ -1889,16 +1846,20 @@ def _read_head() -> tuple[str, str]:
     read, and a detached HEAD has no ref."""
     ref, revision = "", ""
     try:
-        git = Path(__file__).resolve().parent.parent / ".git"
+        git = branches = _GIT
+        if git.is_file():  # a linked worktree: its own HEAD, the main checkout's branches
+            pointer = git.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip()
+            git = _GIT.parent / pointer
+            branches = git / (git / "commondir").read_text(encoding="utf-8").strip()
         head = (git / "HEAD").read_text(encoding="utf-8").strip()
         if head.startswith("ref:"):
             ref = head.split(" ", 1)[1].strip()
-            target = git / ref
+            target = branches / ref
             if target.exists():
                 revision = target.read_text(encoding="utf-8").strip()[:12]
             else:  # packed-refs, or a ref with no loose file
                 for line in (
-                    (git / "packed-refs")
+                    (branches / "packed-refs")
                     .read_text(encoding="utf-8", errors="replace")
                     .splitlines()
                 ):
@@ -1912,6 +1873,9 @@ def _read_head() -> tuple[str, str]:
     return ref, revision
 
 
+_spawn_head = _read_head()  # the tree this process was spawned from
+
+
 def _revision_note(head: tuple[str, str] | None = None) -> str | None:
     """Said when the branch this process spawned on has moved, or None.
 
@@ -1923,8 +1887,7 @@ def _revision_note(head: tuple[str, str] | None = None) -> str | None:
     something .git can say. ``head`` is one ``_read_head`` snapshot; without
     it this reads one (blocking, two small reads of .git; off the loop).
     """
-    _code_revision()  # captured at import; this only reads the cache
-    (ref, running), (now_ref, checkout) = _revision_cache[0], head or _read_head()
+    (ref, running), (now_ref, checkout) = _spawn_head, head or _read_head()
     if not (ref and running and checkout) or now_ref != ref or running == checkout:
         return None
     branch = ref.removeprefix("refs/heads/")
@@ -1976,12 +1939,6 @@ async def server_info() -> dict:
     answered by counting processes and diffing tool rosters. Reporting the
     version and the effective limits makes that one call.
     """
-    try:
-        from importlib.metadata import version as _pkg_version
-
-        pkg_version = _pkg_version("hardline-mcp")
-    except Exception:  # noqa: BLE001 - version is diagnostic, never fatal
-        pkg_version = "unknown"
     revision = _code_revision()
     head = await _in_thread(_read_head)  # one snapshot: the checkout and its note agree
     checkout, revision_note = head[1] or None, _revision_note(head)
@@ -1995,7 +1952,7 @@ async def server_info() -> dict:
 
     write_ok, write_err = adapters._write_enabled()
     return {
-        "version": pkg_version,
+        "version": package_version(),
         # The version cannot tell two of these processes apart; the revision
         # can. Several incompatible ones run against one store at a time.
         "code_revision": revision,
@@ -2174,8 +2131,8 @@ async def history(
         # rather than a special case the caller has to detect.
         response["next_before_id"] = msgs[-1]["message_id"]
     # More to fetch if the aggregate cap bit, or the page came back full.
-    response["has_more"] = bool(dropped) or full_page >= max(
-        1, min(limit, mailbox.MAX_HISTORY_LIMIT)
+    response["has_more"] = bool(dropped) or full_page >= mailbox._bounded(
+        limit, mailbox.DEFAULT_HISTORY_LIMIT, mailbox.MAX_HISTORY_LIMIT
     )
     if not msgs and agent is not None:
         # An empty page for a filtered query is ambiguous: no traffic, or the
@@ -2473,18 +2430,16 @@ async def github_snapshot(ref: str, exclude: list[str] | None = None) -> dict:
     return await _in_thread(adapters.github_snapshot, ref, exclude)
 
 
-def _routing_metadata(
-    raw: dict,
-    *,
-    selected_agent: str | None,
-    decision: str,
-    invocation_overrides: dict | None = None,
-) -> dict:
+# Who runs under each decision; a blocked request runs nowhere.
+_EXECUTED_AGENT = {"selected": "claude", "executed": "claude", "redirected": "codex"}
+
+
+def _routing_metadata(raw: dict, decision: str, invocation_overrides: dict | None) -> dict:
     routing = dict(raw)
     routing.update(
         requested_tool="ask_claude",
         requested_agent="claude",
-        executed_agent=selected_agent,
+        executed_agent=_EXECUTED_AGENT.get(decision),
         decision=decision,
     )
     if invocation_overrides:
@@ -2609,19 +2564,12 @@ def _validate_claude_reserve_override(
 def _ask_claude_with_reserve_guard(
     prompt: str,
     *,
-    model: str | None,
-    effort: str,
-    mode: str,
-    workdir: str | None,
-    write: bool,
     require_claude: bool,
     override_claude_reserve: bool,
     override_reason: str | None,
-    on_spawn=None,
+    invocation_overrides: dict | None = None,
     still_wanted=None,
-    github: str | None = None,
-    github_exclude: list | None = None,
-    github_tools: str = "none",
+    **ask_kwargs,
 ) -> dict:
     """Serialize the final live reserve check together with a Claude launch.
 
@@ -2633,19 +2581,6 @@ def _ask_claude_with_reserve_guard(
     a job that is already cancelled: quota spent on work nobody wants, on the
     very path that exists to protect quota.
     """
-    invocation_overrides = _claude_invocation_overrides(
-        model=model,
-        effort=effort,
-        mode=mode,
-        workdir=workdir,
-        write=write,
-        require_claude=require_claude,
-        override_claude_reserve=override_claude_reserve,
-        override_reason=override_reason,
-        github=github,
-        github_exclude=github_exclude,
-        github_tools=github_tools,
-    )
     with adapters._CLAUDE_DISPATCH_LOCK:
         # Before anything expensive, and before the quota probe: the wait for
         # this lock is exactly where a cancel lands.
@@ -2666,36 +2601,13 @@ def _ask_claude_with_reserve_guard(
                 "selected_provider": None,
                 "reason": "Claude reserve policy was not configured at launch time.",
             }
-            routing = _routing_metadata(
-                raw,
-                selected_agent=None,
-                decision="blocked",
-                invocation_overrides=invocation_overrides,
-            )
             return {
                 "ok": False,
-                "error": f"{routing['reason']} Claude was not started.",
-                "routing": routing,
+                "error": f"{raw['reason']} Claude was not started.",
+                "routing": _routing_metadata(raw, "blocked", invocation_overrides),
             }
-        result = adapters.ask_claude(
-            prompt,
-            model=model,
-            effort=effort,
-            mode=mode,
-            workdir=workdir,
-            write=write,
-            on_spawn=on_spawn,
-            github=github,
-            github_exclude=github_exclude,
-            github_tools=github_tools,
-        )
-        result = dict(result)
-        result["routing"] = _routing_metadata(
-            raw,
-            selected_agent="claude",
-            decision="executed",
-            invocation_overrides=invocation_overrides,
-        )
+        result = dict(adapters.ask_claude(prompt, **ask_kwargs))
+        result["routing"] = _routing_metadata(raw, "executed", invocation_overrides)
         return result
 
 
@@ -2719,44 +2631,6 @@ def _plan_claude_dispatch(
         "github_exclude": github_exclude,
         "github_tools": github_tools,
     }
-    supplied_override_reason = override_reason
-    override_reason, override_error = _validate_claude_reserve_override(
-        override_claude_reserve=override_claude_reserve,
-        override_reason=override_reason,
-        require_claude=require_claude,
-    )
-    audit_reason = (
-        override_reason if override_error is None else supplied_override_reason
-    )
-    invocation_overrides = _claude_invocation_overrides(
-        model=model,
-        effort=effort,
-        mode=mode,
-        workdir=workdir,
-        write=write,
-        require_claude=require_claude,
-        override_claude_reserve=override_claude_reserve,
-        override_reason=audit_reason,
-        **github_kwargs,
-    )
-    if override_error is not None:
-        routing = _routing_metadata(
-            {
-                "requested_provider": "claude",
-                "selected_provider": None,
-                "reason": override_error,
-                "reserve_override": _reserve_override_audit(
-                    requested=override_claude_reserve,
-                    applied=False,
-                    reason=audit_reason,
-                ),
-            },
-            selected_agent=None,
-            decision="blocked",
-            invocation_overrides=invocation_overrides,
-        )
-        return {"ok": False, "error": override_error, "routing": routing}
-
     claude_kwargs = {
         "model": model,
         "effort": effort,
@@ -2765,84 +2639,66 @@ def _plan_claude_dispatch(
         "write": write,
         **github_kwargs,
     }
-    if not adapters._quota_router_configured():
-        if override_claude_reserve:
-            error = "Claude reserve override requires configured quota routing."
-            routing = _routing_metadata(
-                {
-                    "requested_provider": "claude",
-                    "selected_provider": None,
-                    "reason": error,
-                    "reserve_override": {
-                        "requested": True,
-                        "applied": False,
-                        "reason": override_reason,
-                        "authority": "caller_asserted",
-                    },
-                },
-                selected_agent=None,
-                decision="blocked",
-                invocation_overrides=invocation_overrides,
-            )
-            return {"ok": False, "error": error, "routing": routing}
+    normalized, error = _validate_claude_reserve_override(
+        override_claude_reserve=override_claude_reserve,
+        override_reason=override_reason,
+        require_claude=require_claude,
+    )
+    configured = adapters._quota_router_configured()
+    if error is None and override_claude_reserve and not configured:
+        error = "Claude reserve override requires configured quota routing."
+    policy = {
+        "require_claude": require_claude,
+        "override_claude_reserve": override_claude_reserve,
+        # As supplied when it is refused, so the audit shows what was sent.
+        "override_reason": normalized or override_reason,
+    }
+    invocation_overrides = _claude_invocation_overrides(**claude_kwargs, **policy)
+
+    def routing(raw: dict, decision: str) -> dict:
+        return _routing_metadata(raw, decision, invocation_overrides)
+
+    if error is not None:
+        raw = {
+            "requested_provider": "claude",
+            "selected_provider": None,
+            "reason": error,
+            "reserve_override": _reserve_override_audit(
+                requested=override_claude_reserve,
+                applied=False,
+                reason=policy["override_reason"],
+            ),
+        }
+        return {"ok": False, "error": error, "routing": routing(raw, "blocked")}
+
+    if not configured:
+        raw = {
+            "requested_provider": "claude",
+            "selected_provider": "claude",
+            "reason": "Quota routing is not configured; direct Claude dispatch.",
+        }
         return {
             "ok": True,
             "agent": "claude",
             "ask_fn": adapters.ask_claude,
             "ask_kwargs": claude_kwargs,
-            "routing": (
-                _routing_metadata(
-                    {
-                        "requested_provider": "claude",
-                        "selected_provider": "claude",
-                        "reason": "Quota routing is not configured; direct Claude dispatch.",
-                    },
-                    selected_agent="claude",
-                    decision="selected",
-                    invocation_overrides=invocation_overrides,
-                )
-                if invocation_overrides
-                else None
-            ),
+            "routing": routing(raw, "selected") if invocation_overrides else None,
         }
 
-    raw = adapters._claude_quota_route(
-        require_claude=require_claude,
-        override_claude_reserve=override_claude_reserve,
-        override_reason=override_reason,
-    )
-    selected = raw.get("selected_provider") if raw else None
+    raw = adapters._claude_quota_route(**policy)
+    selected = raw["selected_provider"]
     if selected is None:
-        routing = _routing_metadata(
-            raw or {},
-            selected_agent=None,
-            decision="blocked",
-            invocation_overrides=invocation_overrides,
-        )
-        return {
-            "ok": False,
-            "error": routing.get("reason", "Claude reserve blocked dispatch"),
-            "routing": routing,
-        }
+        return {"ok": False, "error": raw["reason"], "routing": routing(raw, "blocked")}
 
     if selected == "claude":
-        guarded_kwargs = dict(claude_kwargs)
-        guarded_kwargs.update(
-            require_claude=require_claude,
-            override_claude_reserve=override_claude_reserve,
-            override_reason=override_reason,
-        )
         return {
             "ok": True,
             "agent": "claude",
             "ask_fn": _ask_claude_with_reserve_guard,
-            "ask_kwargs": guarded_kwargs,
-            "routing": _routing_metadata(
-                raw,
-                selected_agent="claude",
-                decision="selected",
-                invocation_overrides=invocation_overrides,
-            ),
+            "ask_kwargs": {
+                **claude_kwargs, **policy, "invocation_overrides": invocation_overrides
+            },
+            "routing": routing(raw, "selected"),
         }
 
     ineligible = None
@@ -2855,29 +2711,15 @@ def _plan_claude_dispatch(
             "A workspace-targeted Claude request cannot be redirected "
             "in subscription-only mode."
         )
-    elif mode not in {"default", "advisory"}:
-        ineligible = f"Unsupported Claude mode for redirection: {mode!r}."
     if ineligible:
-        routing = _routing_metadata(
-            raw,
-            selected_agent=None,
-            decision="blocked",
-            invocation_overrides=invocation_overrides,
-        )
-        routing["redirect_ineligible_reason"] = ineligible
         return {
             "ok": False,
             "error": f"{raw['reason']} {ineligible}",
-            "routing": routing,
+            "routing": {**routing(raw, "blocked"), "redirect_ineligible_reason": ineligible},
         }
 
-    routing = _routing_metadata(
-        raw,
-        selected_agent="codex",
-        decision="redirected",
-        invocation_overrides=invocation_overrides,
-    )
-    routing["option_mapping"] = {
+    redirected = routing(raw, "redirected")
+    redirected["option_mapping"] = {
         "model": {"requested": model, "applied": None},
         "effort": {"requested": effort, "applied": effort},
         "mode": {"requested": mode, "applied": "advisory"},
@@ -2887,7 +2729,7 @@ def _plan_claude_dispatch(
     if github is not None:
         # The evidence travels with the redirect: a cross-review sent to
         # ChatGPT is still a review of the same pull request.
-        routing["option_mapping"]["github"] = {"requested": github, "applied": github}
+        redirected["option_mapping"]["github"] = {"requested": github, "applied": github}
     return {
         "ok": True,
         "agent": "codex",
@@ -2900,7 +2742,7 @@ def _plan_claude_dispatch(
             "write": False,
             **github_kwargs,
         },
-        "routing": routing,
+        "routing": redirected,
     }
 
 
@@ -2942,17 +2784,12 @@ def _unheld_result_refusal(recipient: str) -> dict | None:
         _announce_locked(agent, adapters.lane_for(agent))
         if sessions.granted([recipient]):
             return None
-    return {
-        "ok": False,
-        "accepted": False,
-        "dispatched": False,
-        "retryable": True,
-        "error": (
-            f"this server does not hold {recipient!r}, where the result notice would "
-            "go, so it could not be read here. Retry after the lane is restored, or "
-            "give this server a name of its own with register_session(label=...)"
-        ),
-    }
+    return _not_admitted(
+        f"this server does not hold {recipient!r}, where the result notice would "
+        "go, so it could not be read here. Retry after the lane is restored, or "
+        "give this server a name of its own with register_session(label=...)",
+        retryable=True,
+    )
 
 
 def _ask_async_impl(agent: str, ask_fn, prompt: str, from_agent: str, **options) -> dict:
@@ -2977,21 +2814,18 @@ def _admit_async(
     workdir: str | None,
     write: bool,
     routing: dict | None = None,
-    extra_ask_kwargs: dict | None = None,
     github: str | None = None,
     github_exclude: list | None = None,
     github_tools: str = "none",
     context: str = "default",
+    **ask_options,
 ) -> dict:
-    """Validate, reserve capacity, and publish a durable receipt without waiting."""
+    """Validate, reserve capacity, and publish a durable receipt without waiting.
+
+    ``ask_options`` go to ``ask_fn`` as they are."""
     known = adapters.known_agents()
     if adapters.base_agent(from_agent) not in known:
-        return {
-            "ok": False,
-            "error": f"unknown from_agent {from_agent!r}; known: {sorted(known)}",
-            "accepted": False,
-            "dispatched": False,
-        }
+        return _not_admitted(f"unknown from_agent {from_agent!r}; known: {sorted(known)}")
     github_kwargs = {
         "github": github,
         "github_exclude": github_exclude,
@@ -3008,29 +2842,21 @@ def _admit_async(
         **github_kwargs,
     )
     if error:
-        return {**error, "accepted": False, "dispatched": False}
+        return _not_admitted(**error)
     # Only a clean context travels further: a Claude ask takes no such keyword.
     contextual = {"context": context} if context != "default" else {}
     if not prompt.strip():
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": "prompt must not be empty",
-        }
+        return _not_admitted("prompt must not be empty")
     db_path = mailbox._resolve_db(None).resolve()
 
     slots = _async_slots
     _retire_cancelled_jobs()
     if not slots.acquire(blocking=False):
-        return {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": "async capacity is full; retry after an accepted job finishes",
-            "retryable": True,
-            "max_pending": _ASYNC_MAX_PENDING,
-        }
+        return _not_admitted(
+            "async capacity is full; retry after an accepted job finishes",
+            retryable=True,
+            max_pending=_ASYNC_MAX_PENDING,
+        )
     hint = adapters.model_hint(agent, model)  # the caller's spelling, before resolution
     resolution = None
     try:
@@ -3042,7 +2868,7 @@ def _admit_async(
             model, resolution = adapters.resolve_codex_model(
                 model, mode=mode, workdir=workdir, **contextual
             )
-            extra_ask_kwargs = {**(extra_ask_kwargs or {}), "resolve_model": False}
+            ask_options["resolve_model"] = False
         # One critical section from the recipient to the job, so neither a
         # release nor a claim or restoration landing in this process changes
         # the lane between them.
@@ -3055,24 +2881,21 @@ def _admit_async(
             if refusal is None:
                 refusal = _unheld_result_refusal(recipient)
             if refusal is None:
+                request = {
+                    "prompt_chars": len(prompt),
+                    "model": model,
+                    "effort": effort,
+                    "mode": mode,
+                    "workdir": workdir,
+                    "write": write,
+                    **contextual,
+                    **_github_request(github, github_exclude, github_tools),
+                    **({"routing": routing} if routing is not None else {}),
+                    **({"model_resolution": resolution} if resolution else {}),
+                    **({"model_hint": hint} if hint else {}),
+                }
                 job_id = jobs.create(
-                    agent=agent,
-                    db_path=db_path,
-                    requester=recipient,
-                    label=label,
-                    request={
-                        "prompt_chars": len(prompt),
-                        "model": model,
-                        "effort": effort,
-                        "mode": mode,
-                        "workdir": workdir,
-                        "write": write,
-                        **contextual,
-                        **_github_request(github, github_exclude, github_tools),
-                        **({"routing": routing} if routing is not None else {}),
-                        **({"model_resolution": resolution} if resolution else {}),
-                        **({"model_hint": hint} if hint else {}),
-                    },
+                    agent=agent, db_path=db_path, requester=recipient, label=label, request=request
                 )
     except BaseException:
         slots.release()
@@ -3107,9 +2930,7 @@ def _admit_async(
             # The queued -> running claim failed, which means a cancel landed
             # first. Spawning anyway would run the whole expensive call while
             # the row said cancelled - the one outcome a cancel must prevent.
-            cancelled = _cancelled_result(
-                job_id, label=label, routing=routing, model_resolution=resolution
-            )
+            cancelled = _cancelled_result(job_id, label, request)
             _owe(db_path, job_id, functools.partial(jobs.finish, job_id, result=cancelled, db_path=db_path))
             return cancelled
         try:
@@ -3127,6 +2948,7 @@ def _admit_async(
                 ),
                 **contextual,
                 **github_kwargs,
+                **ask_options,
             )
             if ask_fn is _ask_claude_with_reserve_guard:
                 # Only the guarded Claude path can BLOCK before spawning, and
@@ -3138,8 +2960,6 @@ def _admit_async(
                     (jobs.get(job_id, db_path=db_path) or {}).get("state")
                     == jobs.RUNNING
                 )
-            if extra_ask_kwargs:
-                ask_kwargs.update(extra_ask_kwargs)
             result = ask_fn(prompt, **ask_kwargs)
         except Exception as exc:  # noqa: BLE001 - last-resort dispatch backstop
             result = {
@@ -3403,14 +3223,7 @@ async def ask_claude_async(
         github_tools=github_tools,
     )
     if not plan["ok"]:
-        return _hinted("claude", model, {
-            "ok": False,
-            "accepted": False,
-            "dispatched": False,
-            "error": plan["error"],
-            "routing": plan["routing"],
-        })
-    ask_kwargs = plan["ask_kwargs"]
+        return _hinted("claude", model, _not_admitted(plan["error"], routing=plan["routing"]))
     return await _in_thread(
         _ask_async_impl,
         plan["agent"],
@@ -3418,24 +3231,8 @@ async def ask_claude_async(
         prompt,
         from_agent,
         label=label,
-        model=ask_kwargs["model"],
-        effort=ask_kwargs["effort"],
-        mode=ask_kwargs["mode"],
-        workdir=ask_kwargs["workdir"],
-        write=ask_kwargs["write"],
-        github=ask_kwargs["github"],
-        github_exclude=ask_kwargs["github_exclude"],
-        github_tools=ask_kwargs["github_tools"],
         routing=plan["routing"],
-        extra_ask_kwargs={
-            key: ask_kwargs[key]
-            for key in (
-                "require_claude",
-                "override_claude_reserve",
-                "override_reason",
-            )
-            if key in ask_kwargs
-        },
+        **plan["ask_kwargs"],
     )
 
 
@@ -3459,7 +3256,10 @@ def serve() -> None:
     _announce_self()
     atexit.register(_unregister_self)
     atexit.register(_settle_at_exit)
-    anyio.run(_serve_stdio)
+    try:
+        anyio.run(_serve_stdio)
+    finally:
+        _drain_async_executor_at_exit()
 
 
 async def _serve_stdio() -> None:
@@ -3546,13 +3346,6 @@ def _unregister_self() -> None:
         sessions.unregister()
     except Exception:  # noqa: BLE001 - shutdown must not raise
         pass
-
-
-# Capture the revision NOW, while it still describes the tree this process was
-# spawned from. Two small file reads, once, at import. Left until first use it
-# would report whatever the working tree said when somebody happened to ask -
-# which under an editable install is exactly the question it exists to answer.
-_code_revision()
 
 
 if __name__ == "__main__":

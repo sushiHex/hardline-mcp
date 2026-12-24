@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "all(_is_setting(name) and isinstance(env[name], str) for name in env)",
+  "after": "all(isinstance(env[name], str) for name in env)",
+  "tests": [
+    "tests/test_bridge.py::test_a_malformed_session_is_refused"
+  ]
+}

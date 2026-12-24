@@ -10,11 +10,6 @@ from hardline_mcp import mailbox, server, sessions
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 def codex_me(monkeypatch, tmp_path):
     """A Codex session whose lane is codex:me."""
     db = tmp_path / "mb.db"
@@ -56,25 +51,17 @@ async def test_a_session_without_a_lane_keeps_its_bare_name(monkeypatch, tmp_pat
 
 @pytest.mark.anyio
 async def test_a_lane_this_process_is_refused_is_not_given_as_the_reply_address(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, child
 ):
     """Another live process holds codex:me, so this one's derived lane is not
     granted: a reply there would reach that process, so the sender stays bare."""
-    import subprocess
-    import sys
-
     db = tmp_path / "mb.db"
     monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "me")
-    holder = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
-    try:
-        sessions.register(agent="codex", lane="codex:me", pid=holder.pid, db_path=db)
-        server._announce_self("codex")  # refused: contested
-        got = await server.send(from_agent="codex", to_agent="claude:peer", message="hi")
-    finally:
-        holder.kill()
-        holder.wait()
+    sessions.register(agent="codex", lane="codex:me", pid=child.pid, db_path=db)
+    server._announce_self("codex")  # refused: contested
+    got = await server.send(from_agent="codex", to_agent="claude:peer", message="hi")
     assert _stored_sender(db, got) == "codex"
     assert "holds no lane" in got.get("sender_note", ""), got
 

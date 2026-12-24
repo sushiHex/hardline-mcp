@@ -11,6 +11,7 @@ Default every test to the unqualified case; the lane tests opt in explicitly.
 
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -128,6 +129,11 @@ def pytest_unconfigure(config):
 
 
 @pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
 def flood():
     """Store messages as ``mailbox.send`` does, in one transaction.
 
@@ -164,23 +170,27 @@ def _no_leaked_claims():
     """
     from hardline_mcp import adapters, procid
 
+    mailbox._drop_kept()
     adapters.reset_claimed_lanes()
     procid._current_identity = None
     server = sys.modules.get("hardline_mcp.server")
     if server is not None:
         server._last_heartbeat.clear()
         server._registration_failure.clear()
-        _reset_restoration(server)
+        _reset_wakes(server)
     yield
+    mailbox._drop_kept()  # Windows cannot delete a test's store while it is open
     adapters.reset_claimed_lanes()
     if (server := sys.modules.get("hardline_mcp.server")) is not None:
-        _reset_restoration(server)
+        _reset_wakes(server)
 
 
-def _reset_restoration(server) -> None:
-    """The Codex wake serve_streams installs, and what restoration last found,
-    are process state too: a pinned wake left behind turns every later async
-    dispatch into a continuity question."""
+def _reset_wakes(server) -> None:
+    """The pusher and wakes serve_streams installs, and what restoration last
+    found, are process state too: a pinned wake left behind turns every later
+    async dispatch into a continuity question."""
+    server.channel._pusher = None
+    server.announce.install()
     server._codex_wake.clear()
     server._restoration.update(
         policy="no thread", failure=None, outcomes={}, cursor=None, seen=set(), swept_at=None
@@ -245,6 +255,26 @@ def _no_codex_isolation_probes(monkeypatch, request):
         "_codex_sandbox_started",
         lambda exe, overrides, env, cwd, on_spawn=None, clean=False: {"ok": True},
     )
+
+
+@pytest.fixture
+def child():
+    """A live process that is not this one. It ends with this one, too: its
+    stdin closes."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
+    )
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+@pytest.fixture
+def live(child):
+    """The same, as its ``(pid, process_key)`` record."""
+    from hardline_mcp import procid
+
+    return child.pid, procid.process_key(child.pid)
 
 
 @pytest.fixture

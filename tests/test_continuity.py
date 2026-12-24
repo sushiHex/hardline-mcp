@@ -10,17 +10,9 @@ The holder here is a real child process that the test kills, so "the holder
 exited" is the OS answering, not a mock agreeing.
 """
 
-import subprocess
-import sys
-
 import pytest
 
 from hardline_mcp import adapters, mailbox, sessions
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 
 @pytest.fixture
@@ -32,19 +24,13 @@ def codex_session(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def holder(codex_session):
+def holder(codex_session, child):
     """A live foreign process registered as the holder of codex:construction."""
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)"],
-        stdin=subprocess.DEVNULL,
-    )
     sessions.register(
-        agent="codex", lane="codex:construction", pid=proc.pid, db_path=codex_session
+        agent="codex", lane="codex:construction", pid=child.pid, db_path=codex_session
     )
     assert sessions.holders("codex:construction", db_path=codex_session)
-    yield proc
-    proc.kill()
-    proc.wait()
+    return child
 
 
 def _exit(proc):

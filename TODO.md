@@ -15,9 +15,10 @@ criteria and recorded when to revisit; see "Stable instance addresses" under
 **Reviewed 2026-10-27: deferred again, on an event, not a date** (see the
 same section of `docs/architecture.md`). Reopen when a report shows an unread
 job notice on an unheld parent-derived `codex:` lane whose job owner died in a
-relaunch, or one thread loaded in two live servers at once. Until then, read
-each `hardline-mcp report` against the triggers below. First-call
-registration of parent-derived lanes (#109) was reviewed and not built:
+relaunch, or one thread loaded in two live servers at once. **The first has
+happened** (read 2026-12-23), so the design is open again; the evidence is in
+that section. First-call registration of parent-derived lanes (#109) was
+reviewed and not built:
 `docs/first-call-registration.md`.
 
 The triggers, as read at each review:

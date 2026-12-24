@@ -129,7 +129,7 @@ def test_process_key_actually_identifies_this_process(tmp_path):
     if key is None:
         pytest.skip("this platform does not expose a process creation token")
     assert procid.process_key(os.getpid()) == key, "stable across calls"
-    assert procid.instance_alive(os.getpid(), key) is True
+    assert procid.instance_state(os.getpid(), key) == procid.ALIVE
 
     db = tmp_path / "mb.db"
     sessions.register(agent="claude", lane="claude:me", db_path=db)
@@ -182,7 +182,6 @@ def test_instance_state_distinguishes_the_three_answers(monkeypatch):
     # what let a transient permission failure unregister a live session.
     monkeypatch.setattr(procid, "process_key", lambda pid: None)
     assert procid.instance_state(os.getpid(), "a-recorded-key") == procid.UNKNOWN
-    assert procid.instance_alive(os.getpid(), "a-recorded-key") is True
 
 
 def test_only_no_such_process_reads_as_death():
@@ -228,16 +227,6 @@ def test_only_a_signalled_handle_reads_as_an_exit(monkeypatch):
     ):
         monkeypatch.setattr(procid, "_kernel32", lambda _w=waited: _FakeKernel(_w))
         assert procid._pid_state(4242) == expected, f"WaitForSingleObject -> {waited:#x}"
-
-
-def test_instance_alive_allows_an_unrecorded_identity(tmp_path):
-    """A row written where the platform would not say must not read as dead.
-
-    Mirrors kill_process_tree: an unverifiable identity is allowed through,
-    because refusing there would mean the feature never works at all.
-    """
-    assert procid.instance_alive(os.getpid(), None) is True
-    assert procid.instance_alive(_DEAD_PID, None) is False
 
 
 # ── registration ─────────────────────────────────────────────────────────────
@@ -305,19 +294,11 @@ def test_registration_will_not_co_register_a_lane_someone_live_holds(tmp_path):
 
 
 @pytest.fixture
-def holder(tmp_path):
+def holder(tmp_path, child):
     """Another live process, registered as the holder of ``codex:taken``."""
-    import subprocess
-    import sys
-
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
-    )
     db = tmp_path / "mb.db"
-    sessions.register(agent="codex", lane="codex:taken", pid=proc.pid, db_path=db)
-    yield db
-    proc.kill()
-    proc.wait()
+    sessions.register(agent="codex", lane="codex:taken", pid=child.pid, db_path=db)
+    return db
 
 
 def test_a_claim_probes_before_it_reserves_the_writer(holder, monkeypatch):
@@ -350,6 +331,46 @@ def test_an_answer_that_would_grant_is_asked_again_inside_the_writer(holder, mon
         sessions, "instance_state", lambda pid, key: first.pop() if first else real(pid, key)
     )
     assert sessions.claim(agent="codex", label="taken", db_path=holder)["ok"] is False
+
+
+def test_a_listing_probes_a_process_once_a_pass_however_many_lanes_it_holds(holder, child, monkeypatch):
+    """Every row opened its process three times over: hundreds of opens for a
+    fleet's listing. One pass prunes, one checks again."""
+    sessions.register(agent="codex", lanes=["codex:b", "codex:c"], pid=child.pid, db_path=holder)
+    real, asked = sessions.instance_state, []
+    monkeypatch.setattr(sessions, "instance_state", lambda pid, key: asked.append(pid) or real(pid, key))
+    assert len(sessions.live(db_path=holder)[0]["lanes"]) == 3
+    assert asked == [child.pid] * 2
+
+
+@pytest.mark.parametrize(
+    "keys, listed",
+    [
+        ("ABB", {"A": "a", "B": "bc"}),
+        ("ABA", {"A": "ac", "B": "b"}),
+        ("-AA", {"A": "abc"}),  # nothing says the keyless row is another's
+        ("-AB", {"A": "b", "B": "ac"}),
+        ("---", {None: "abc"}),
+    ],
+)
+def test_two_instances_of_one_pid_are_listed_apart(tmp_path, child, monkeypatch, keys, listed):
+    """While neither can be probed neither is known gone, and one entry would
+    give the newer process the older one's names."""
+    db = tmp_path / "mb.db"
+    sessions.register(agent="codex", lanes=["codex:a", "codex:b", "codex:c"], pid=child.pid, db_path=db)
+    with sqlite3.connect(db) as conn:
+        for lane, key in zip("abc", keys):
+            conn.execute(
+                "UPDATE agent_sessions SET process_key = ? WHERE lane = ?",
+                (None if key == "-" else key, f"codex:{lane}"),
+            )
+    conn.close()
+    # As the real probe answers when the creation time cannot be read.
+    monkeypatch.setattr(sessions, "instance_state", lambda pid, key: procid.UNKNOWN if key else procid.ALIVE)
+    live = sessions.live(db_path=db)
+    assert {s["process_key"]: "".join(lane[-1] for lane in s["lanes"]) for s in live} == listed
+    assert len(live) == len(listed)
+    assert all(s["liveness"] == (procid.UNKNOWN if s["process_key"] else procid.ALIVE) for s in live)
 
 
 def test_registration_still_refreshes_a_lane_this_process_already_holds(tmp_path):
@@ -541,16 +562,16 @@ def test_two_live_sessions_cannot_both_claim_one_name(tmp_path, monkeypatch):
     # implementation with no transaction at all (verified - it did). Holding
     # the first writer between its check and its write is what makes the
     # unguarded version fail every time.
-    real_upsert = sessions._upsert
+    real_grant = sessions._grant
     held = threading.Event()
 
-    def slow_upsert(*args, **kwargs):
+    def slow_grant(*args, **kwargs):
         if not held.is_set():
             held.set()
             time.sleep(0.5)
-        return real_upsert(*args, **kwargs)
+        return real_grant(*args, **kwargs)
 
-    monkeypatch.setattr(sessions, "_upsert", slow_upsert)
+    monkeypatch.setattr(sessions, "_grant", slow_grant)
 
     def claim_as(pid):
         start.wait(timeout=5)
@@ -1077,9 +1098,9 @@ def test_naming_an_ancestor_stays_off_the_hot_path(monkeypatch):
 def test_the_parent_walk_agrees_with_the_os_on_this_platform():
     """The real reads, unpatched, on whatever platform is running them.
 
-    Every other test here patches ``ancestry``, which proves the logic above it
+    Every other test here patches ``ancestry_snapshot``, which proves the logic above it
     and nothing about the two OS-specific implementations underneath: a
-    toolhelp snapshot on Windows, ``/proc`` on Linux. Neither had been
+    process query on Windows, ``/proc`` on Linux. Neither had been
     exercised for real, and the Linux one runs nowhere in this project — only
     in CI.
 
@@ -1097,7 +1118,7 @@ def test_the_parent_walk_agrees_with_the_os_on_this_platform():
         "the parent walk must agree with os.getppid()"
     )
     assert procid.image_name(parent), "the parent must be nameable"
-    assert procid.ancestry(parent, depth=2)[0] == procid.image_name(parent)
+    assert procid.ancestry_snapshot(parent, depth=2)[0].image == procid.image_name(parent)
 
 
 def test_the_parent_names_the_agent(monkeypatch):
@@ -1140,16 +1161,16 @@ def test_the_parent_names_the_agent(monkeypatch):
 
 def test_session_token_identifies_an_instance_not_a_slot():
     """Eight hex characters, stable, and never inherited by a reused pid."""
-    mine = procid.session_token(os.getpid())
+    mine = procid.identity_token(os.getpid(), procid.process_key(os.getpid()))
     if mine is None:
         pytest.skip("this platform does not expose a process creation token")
     assert len(mine) == 8
-    assert procid.session_token(os.getpid()) == mine, "stable across calls"
-    assert procid.session_token(_DEAD_PID) is None
+    assert procid.identity_token(os.getpid(), procid.process_key(os.getpid())) == mine, "stable across calls"
+    assert procid.identity_token(_DEAD_PID, procid.process_key(_DEAD_PID)) is None
 
     other = os.getppid()
     if other not in (0, os.getpid()) and procid.pid_alive(other):
-        assert procid.session_token(other) != mine
+        assert procid.identity_token(other, procid.process_key(other)) != mine
 
 
 def test_session_token_changes_when_a_pid_is_reused(monkeypatch):
@@ -1161,9 +1182,9 @@ def test_session_token_changes_when_a_pid_is_reused(monkeypatch):
     process, whose session would otherwise inherit the old one's lane and mail.
     """
     monkeypatch.setattr(procid, "process_key", lambda pid: "first-instance")
-    first = procid.session_token(4242)
+    first = procid.identity_token(4242, procid.process_key(4242))
     monkeypatch.setattr(procid, "process_key", lambda pid: "second-instance")
-    second = procid.session_token(4242)
+    second = procid.identity_token(4242, procid.process_key(4242))
     assert first and second and first != second, (
         "same pid, different process, so it must be a different session"
     )
@@ -1371,11 +1392,6 @@ def test_an_empty_poll_does_not_reserve_the_writer(tmp_path, monkeypatch):
 
 
 # ── the server tools ─────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 
 @pytest.fixture

@@ -542,14 +542,15 @@ def _render(snapshot, exclude, file_budget, total_budget, nonce) -> tuple[str, d
         raise CollectionError(
             f"evidence rendered to {len(text)} characters, over the {total_budget} allowed"
         )
+    delivered = text.encode("utf-8")
     manifest = {
         "coverage": coverage,
         "files_listed": listed,
         "changed_files": snapshot.get("changed_files"),
         "statuses": counts,
         "not_shown": partial,
-        "delivery_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        "delivery_bytes": len(text.encode("utf-8")),
+        "delivery_hash": hashlib.sha256(delivered).hexdigest(),
+        "delivery_bytes": len(delivered),
         "nonce": nonce,
     }
     return text, manifest

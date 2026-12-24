@@ -29,7 +29,7 @@ import threading
 import time
 from typing import Callable, NamedTuple, Optional, Protocol
 
-from . import adapters
+from . import adapters, package_version
 
 ACCEPTED, REFUSED = "accepted", "refused"
 TIMEOUT_S = 10.0
@@ -194,16 +194,6 @@ def unusable() -> Optional[str]:
     return None
 
 
-def _version() -> str:
-    """Shown in the daemon's user agent for this client."""
-    try:
-        from importlib.metadata import version
-
-        return version("hardline-mcp")
-    except Exception:  # noqa: BLE001 - a source checkout without metadata
-        return "unknown"
-
-
 def steer(
     thread: str,
     turn: str,
@@ -225,7 +215,7 @@ def steer(
             session = _Session(pipe, deadline)
             session.handshake()
             session.write({"id": 1, "method": "initialize", "params": {
-                "clientInfo": {"name": "hardline-mcp", "title": None, "version": _version()},
+                "clientInfo": {"name": "hardline-mcp", "title": None, "version": package_version()},
             }})
             init = session.answer(1)
             if "error" in init:

@@ -1,8 +1,0 @@
-{
-  "file": "hardline_mcp/adapters.py",
-  "before": "            if parsed.get(\"ok\") and run.get(\"timed_out\"):\n                return _completed_before_the_stop(parsed, run)\n            # Otherwise",
-  "after": "            if False:\n                return _completed_before_the_stop(parsed, run)\n            # Otherwise",
-  "tests": [
-    "tests/test_watched_runs.py::test_a_codex_turn_that_completed_before_the_stop_is_the_answer"
-  ]
-}

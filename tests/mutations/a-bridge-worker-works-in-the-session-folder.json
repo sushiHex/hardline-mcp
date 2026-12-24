@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "    os.chdir(session[\"cwd\"])  # only now: see _ROOT\n",
+  "after": "",
+  "tests": [
+    "tests/test_bridge.py::test_a_dead_worker_ends_its_session_and_the_next_one_answers_to_the_same_lane"
+  ]
+}

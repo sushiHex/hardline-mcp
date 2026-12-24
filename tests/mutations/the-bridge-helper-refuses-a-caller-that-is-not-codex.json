@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "    if anchor[\"agent\"] != \"codex\":\n",
+  "after": "    if False:\n",
+  "tests": [
+    "tests/test_bridge.py::test_the_helper_refuses_a_caller_that_is_not_codex"
+  ]
+}

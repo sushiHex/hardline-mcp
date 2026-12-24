@@ -9,7 +9,6 @@ Python's ``ClientSession`` logs and drops notification methods it does not
 know, so the tests read the server's raw output stream instead.
 """
 
-import json
 from datetime import datetime, timedelta, timezone
 
 import anyio
@@ -23,20 +22,13 @@ LANE = "claude:fonts.1a2b3c4d"
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 def store(monkeypatch, tmp_path, in_session):
     db = tmp_path / "mb.db"
     monkeypatch.setenv("HARDLINE_DB", str(db))
     from hardline_mcp import server
 
     assert server._announce_self() == LANE
-    yield db
-    channel._pusher = None
-    server.announce.install()  # serve_streams installs one beside the pusher
+    return db
 
 
 class Clock:
@@ -294,112 +286,79 @@ async def test_mail_for_a_name_claimed_later_is_pushed(store):
 
 
 @pytest.mark.anyio
-async def test_a_lane_this_process_lists_but_does_not_hold_is_not_pushed(store):
+async def test_a_lane_this_process_lists_but_does_not_hold_is_not_pushed(store, child):
     """Grants are revalidated per batch, as consumption revalidates them.
 
     Local state can name a lane whose durable grant belongs to someone else -
     lost to a contest, or held by an older process. A push would advertise mail
     this session cannot read.
     """
-    import subprocess
-    import sys
-
     from hardline_mcp import adapters, sessions
 
-    holder = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
+    sessions.register(
+        agent="claude", lane="claude:construction", pid=child.pid, db_path=store
     )
-    try:
-        sessions.register(
-            agent="claude", lane="claude:construction", pid=holder.pid, db_path=store
-        )
-        assert adapters.claim_lane("construction") is None  # local only, no grant
-        async with anyio.create_task_group() as tg:
-            wire = await serving(tg, channel.Pusher(poll_s=0.02))
-            await wire.handshake()
-            mailbox.send("codex", "claude:construction", "not yours", db_path=store)
-            await wire.none(is_push)
-            tg.cancel_scope.cancel()
-    finally:
-        holder.kill()
-        holder.wait()
+    assert adapters.claim_lane("construction") is None  # local only, no grant
+    async with anyio.create_task_group() as tg:
+        wire = await serving(tg, channel.Pusher(poll_s=0.02))
+        await wire.handshake()
+        mailbox.send("codex", "claude:construction", "not yours", db_path=store)
+        await wire.none(is_push)
+        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
-async def test_the_pusher_completes_a_waiting_claim_and_says_so(store, monkeypatch):
+async def test_the_pusher_completes_a_waiting_claim_and_says_so(store, monkeypatch, child):
     """A moved conversation regains its name within seconds of the old window closing."""
-    import subprocess
-    import sys
-
     from hardline_mcp import adapters, server, sessions
 
     monkeypatch.setattr(channel, "FULFIL_S", 0.0)
-    holder = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
+    sessions.register(
+        agent="claude", lane="claude:fonts.0ld0ld00", pid=child.pid, db_path=store
     )
-    try:
-        sessions.register(
-            agent="claude", lane="claude:fonts.0ld0ld00", pid=holder.pid, db_path=store
-        )
-        mailbox.send("codex", "claude:fonts.0ld0ld00", "sent before the move", db_path=store)
-        waiting = await server.register_session(label="fonts.0ld0ld00", wait=True)
-        assert waiting["status"] == "pending"
-        async with anyio.create_task_group() as tg:
-            pusher = channel.Pusher(poll_s=0.02, fulfil=server._fulfil_pending)
-            wire = await serving(tg, pusher)
-            await wire.handshake()
-            await wire.none(is_push)
-            holder.kill()
-            holder.wait()
-            push = await wire.next(is_push)
-            content = push["params"]["content"]
-            assert "now holds claude:fonts.0ld0ld00" in content
-            assert "sent before the move" in content
-            assert "fonts.0ld0ld00" in adapters.held_lanes()
-            tg.cancel_scope.cancel()
-    finally:
-        holder.kill()
-        holder.wait()
+    mailbox.send("codex", "claude:fonts.0ld0ld00", "sent before the move", db_path=store)
+    waiting = await server.register_session(label="fonts.0ld0ld00", wait=True)
+    assert waiting["status"] == "pending"
+    async with anyio.create_task_group() as tg:
+        pusher = channel.Pusher(poll_s=0.02, fulfil=server._fulfil_pending)
+        wire = await serving(tg, pusher)
+        await wire.handshake()
+        await wire.none(is_push)
+        child.kill()
+        child.wait()
+        push = await wire.next(is_push)
+        content = push["params"]["content"]
+        assert "now holds claude:fonts.0ld0ld00" in content
+        assert "sent before the move" in content
+        assert "fonts.0ld0ld00" in adapters.held_lanes()
+        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
 async def test_an_idle_session_refused_its_own_lane_takes_it_when_the_holder_exits(
-    monkeypatch, tmp_path, in_session
+    monkeypatch, tmp_path, in_session, child
 ):
     """A reconnect can start before the old server exits, and its own lane is
     refused then. With no claim waiting, nothing retried it until a tool call,
     so an idle session never woke for its own mail."""
-    import subprocess
-    import sys
-
     from hardline_mcp import server, sessions
 
     db = tmp_path / "mb.db"
     monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setattr(channel, "FULFIL_S", 0.0)
-    holder = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
-    )
-    try:
-        sessions.register(agent="claude", lane=LANE, pid=holder.pid, db_path=db)
-        assert server._announce_self() is None, "the old server still holds the lane"
-        mailbox.send("codex", LANE, "for the new server", db_path=db)
-        async with anyio.create_task_group() as tg:
-            wire = await serving(tg, channel.Pusher(poll_s=0.02, fulfil=server._regain_lanes))
-            await wire.handshake()
-            await wire.none(is_push)
-            holder.kill()
-            holder.wait()
-            push = await wire.next(is_push)
-            assert "for the new server" in push["params"]["content"]
-            assert server._last_registration_failure() is None
-            tg.cancel_scope.cancel()
-    finally:
-        holder.kill()
-        holder.wait()
-        server._registration_failure.clear()
-        channel._pusher = None
-        server.announce.install()
+    sessions.register(agent="claude", lane=LANE, pid=child.pid, db_path=db)
+    assert server._announce_self() is None, "the old server still holds the lane"
+    mailbox.send("codex", LANE, "for the new server", db_path=db)
+    async with anyio.create_task_group() as tg:
+        wire = await serving(tg, channel.Pusher(poll_s=0.02, fulfil=server._regain_lanes))
+        await wire.handshake()
+        await wire.none(is_push)
+        child.kill()
+        child.wait()
+        push = await wire.next(is_push)
+        assert "for the new server" in push["params"]["content"]
+        assert server._last_registration_failure() is None
+        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio

@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "    if mode == \"advisory\" or context == \"clean\":\n",
-  "after": "    if mode == \"advisory\":\n",
+  "before": "    if _isolated(mode, context):\n        error, env,",
+  "after": "    if mode == \"advisory\":\n        error, env,",
   "tests": [
     "tests/test_codex_clean_context.py::test_family_names_resolve_in_the_clean_home"
   ]

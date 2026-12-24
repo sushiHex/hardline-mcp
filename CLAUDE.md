@@ -35,10 +35,15 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
   built on the same read-only snapshot idea as `report.py`. It selects metadata
   only (`length(body)`, never a body, request, result or cwd) and refuses a
   foreign Host or Origin; keep both properties when adding a panel.
-- `cli.py` picks the subcommand (serve / `watch` / `watch-codex` / `report` / `dash`) *before*
+- `bridge.py` is `hardline-mcp bridge`: a loopback HTTP front that gives each Codex
+  connection its own stdio server as a worker, because Codex recovers an HTTP
+  server and never a stdio one. The worker is told its identity (`_session_anchor`)
+  rather than deriving it. See `docs/codex-bridge.md`.
+- `cli.py` picks the subcommand (serve / `watch` / `watch-codex` / `report` / `dash` / `bridge`) *before*
   importing anything heavy, so the watchers never load `mcp` or `websockets`
   unless they need them.
-- `server.py` is **the only module that imports `mcp`**. Everything else is pure
+- `server.py` is **the only module that imports `mcp`**, but for `bridge.py`, which
+  imports its transports when it serves. Everything else is pure
   logic that takes an injectable `db_path`/`now_fn`, so tests can drive it
   directly. Every tool is `async def` and runs its blocking body through
   `_in_thread` (`anyio.to_thread`). A sync tool would block the event loop,
@@ -115,8 +120,8 @@ against the same store simultaneously and indefinitely, and nothing restarts
 them together. A schema change is a change to a store that older code is still
 reading and writing.
 
-**The store is real.** It holds over 10,000 messages, hundreds of them unread,
-and over 1,700 jobs. It is not a scratch database.
+**The store is real.** It holds over 12,000 messages, hundreds of them unread,
+and over 2,000 jobs. It is not a scratch database.
 
 ## Three rules the code follows
 
@@ -192,7 +197,7 @@ ceremony. **A test that passes against a deliberately broken implementation is
 not coverage, and it reads exactly like a real pass.**
 
 The method: revert the fix to the original defect, and assert the test that
-claims to cover it FAILS. The committed catalog holds over 750. In the
+claims to cover it FAILS. The committed catalog holds over 800. In the
 first 75, several rounds each produced two or three tests that survived — every
 one of them a test that looked correct and proved nothing:
 
@@ -256,8 +261,9 @@ another process can build the correct table in that window and have it
 destroyed. Give the new shape a new table name and let the old one rot. That is
 why the session table is `agent_sessions`. A nullable column may be added
 instead, through `mailbox._ADDED_COLUMNS` only: initialization adds it, and
-`_connect` checks for it on every connection, because a store an older revision
-rebuilt lacks it while this process's initialization is cached (#67). Only
+`_connect` checks every connection for it, as for every table, because a store
+an older revision rebuilt lacks it while this process's initialization is cached
+(#67). So no caller creates a table or expects one to be missing. Only
 for a table that every running revision writes with named columns: an older
 positional `INSERT ... VALUES (?, ?, ...)` fails in every server still running
 it the moment a column is added. `push_delivery`, `lane_hints` and
@@ -270,7 +276,9 @@ Python's legacy isolation opens a transaction only on DML, so a bare `with
 conn:` leaves the SELECT outside it and two pollers both return the same batch.
 `BEGIN DEFERRED` is not enough under WAL. But look *before* reserving the
 writer: taking it to discover there is nothing to do serializes every idle poll
-against every real writer.
+against every real writer. The wake polls share one kept read-only connection
+(`mailbox._read_kept`), so on Windows a store cannot be deleted or replaced while
+any server runs.
 
 **Shell.** No heredocs — quoting breaks. Use `git commit -F <file>`, and write
 files with the Write tool rather than `echo >` or `python -c`.

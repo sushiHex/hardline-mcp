@@ -1,6 +1,6 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "        try:\n            _codex_sandbox()\n        except ValueError as exc:\n            return {\"ok\": False, \"error\": str(exc)}, None\n",
+  "before": "        try:\n            _codex_sandbox()\n        except ValueError as exc:\n            return _refused(str(exc))\n",
   "after": "        pass\n",
   "tests": [
     "tests/test_adapters.py::test_an_unknown_windows_sandbox_refuses_before_model_resolution"

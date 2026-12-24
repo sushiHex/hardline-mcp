@@ -10,11 +10,6 @@ LANE = "codex:batch"
 OLD = "codex:before"
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 class Wake(announce.Announcer):
     client = "test-client"
     transport = "test-transport"

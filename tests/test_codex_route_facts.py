@@ -17,15 +17,11 @@ def store(monkeypatch, tmp_path):
 
 def facts() -> dict:
     """This process's ``codex_routes`` row, or nothing."""
-    pid, key = procid.current_identity()
-    with closing(sqlite3.connect(mailbox._resolve_db(None))) as conn:
-        conn.row_factory = sqlite3.Row
-        try:
-            row = conn.execute(
-                "SELECT * FROM codex_routes WHERE pid = ? AND process_key = ?", (pid, key)
-            ).fetchone()
-        except sqlite3.OperationalError:  # nothing wrote, so nothing created the table
-            row = None
+    with closing(mailbox._connect(None)) as conn:
+        row = conn.execute(
+            "SELECT * FROM codex_routes WHERE pid = ? AND process_key = ?",
+            procid.current_identity(),
+        ).fetchone()
     return dict(row) if row is not None else {}
 
 

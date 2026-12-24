@@ -67,6 +67,7 @@ and the session inherits the mail that arrived while it was away.
 
 from __future__ import annotations
 
+import functools
 import os
 import sqlite3
 from contextlib import closing
@@ -75,7 +76,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import bindings
-from .mailbox import PROCESS_REVISIONS_TABLE, _connect, _default_now, _iso, _resolve_db
+from .mailbox import _connect, _default_now, _iso
 from .procid import ALIVE, DEAD, UNKNOWN, current_identity, instance_state, process_key
 
 
@@ -150,10 +151,11 @@ def _prune_dead(conn: sqlite3.Connection) -> None:
     # how a live session gets unregistered and then has its name claimed by
     # someone else - and the deletion also destroys the evidence that it was
     # ever there.
+    probe = functools.lru_cache(maxsize=None)(instance_state)  # once per identity
     dead = [
         (r["pid"], r["lane"], r["process_key"], r["host_pid"], r["host_key"])
         for r in rows
-        if _state(r) == DEAD
+        if _state(r, probe) == DEAD
     ]
     if dead:
         with conn:
@@ -164,7 +166,6 @@ def _prune_dead(conn: sqlite3.Connection) -> None:
             )
     # A revision lives as long as its process's registry rows, however they
     # went (a death above, an unregister, a takeover). Look before writing.
-    conn.execute(PROCESS_REVISIONS_TABLE)
     if conn.execute(f"SELECT 1 {_ORPHAN_REVISIONS} LIMIT 1").fetchone():
         with conn:
             conn.execute(f"DELETE {_ORPHAN_REVISIONS}")
@@ -183,8 +184,7 @@ def record_revision(revision: Optional[str], *, db_path: Optional[Path] = None) 
     pid, key = current_identity()
     if not revision or key is None:
         return
-    with closing(_connect(_resolve_db(db_path))) as conn:
-        conn.execute(PROCESS_REVISIONS_TABLE)
+    with closing(_connect(db_path)) as conn:
         if conn.execute(
             "SELECT 1 FROM process_revisions WHERE pid = ? AND process_key = ? AND revision = ?",
             (pid, key, revision),
@@ -199,13 +199,8 @@ def record_revision(revision: Optional[str], *, db_path: Optional[Path] = None) 
 
 
 def _revisions(conn: sqlite3.Connection) -> dict[tuple, str]:
-    """Recorded revisions by (pid, process_key); none in a store without the table."""
-    try:
-        rows = conn.execute("SELECT pid, process_key, revision FROM process_revisions")
-    except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
-        return {}
+    """Recorded revisions by (pid, process_key)."""
+    rows = conn.execute("SELECT pid, process_key, revision FROM process_revisions")
     return {(pid, key): revision for pid, key, revision in rows}
 
 
@@ -265,7 +260,6 @@ def drop_lane(
     process wrote, or the pinned ``thread``'s (``bindings.withdraw``), so a
     released name is not restored.
     """
-    db_path = _resolve_db(db_path)
     pid = os.getpid() if pid is None else pid
     key = current_identity()[1] if pid == os.getpid() else process_key(pid)
     with closing(_connect(db_path)) as conn:
@@ -295,7 +289,7 @@ def release_derived(
     the row drops to the derived lane's place in ``order``, in one transaction.
     The registry row stays - the lane is still what this process IS."""
     pid, key = current_identity()
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    with closing(_connect(db_path)) as conn:
         with conn:
             bindings.withdraw(conn, lane=lane, pid=pid, key=key, thread=thread)
             rerank(conn, pid=pid, key=key, order=order)
@@ -314,10 +308,10 @@ def survey(
     held: Iterable[str],
     pending: Iterable[str],
     db_path: Optional[Path] = None,
-) -> Optional[list[dict]]:
+) -> list[dict]:
     """The read phase of a restoration: one page of ``thread``'s bindings, each
-    with an ``outcome``, or None when the store has no binding table. Takes no
-    writer: every acceptance is validated again in ``restore``.
+    with an ``outcome``. Takes no writer: every acceptance is validated again
+    in ``restore``.
 
     ``listed`` are the recipients of this process's claims, ``held`` everything
     it holds (its derived lane too), ``pending`` the claims it awaits.
@@ -326,16 +320,10 @@ def survey(
     """
     listed, held, pending = set(listed), set(held), set(pending)
     pid, key = current_identity()
-    asked: dict[tuple, str] = {}
-
-    def probe(pid_: int, key_: Optional[str]) -> str:
-        if (pid_, key_) not in asked:
-            asked[(pid_, key_)] = instance_state(pid_, key_)
-        return asked[(pid_, key_)]
-
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    probe = functools.lru_cache(maxsize=None)(instance_state)  # once per identity
+    with closing(_connect(db_path)) as conn:
         rows = bindings.page(conn, thread=thread, prefix=prefix, before=before, limit=limit)
-        for row in rows or ():
+        for row in rows:
             lane, mine = row["lane"], (row["pid"], row["process_key"]) == (pid, key)
             if lane in pending:
                 row.update(outcome="awaiting", reason="a claim of it is waiting here")
@@ -354,6 +342,20 @@ def survey(
                 # half never happened: acquiring it again is idempotent.
                 row.update(outcome="candidate", reason=None, kind=kind, new=lane not in listed)
     return rows
+
+
+def _refusing_probe() -> Callable[[int, Optional[str]], str]:
+    """``instance_state``, remembering only answers that REFUSE (alive,
+    unknown); one that would grant (dead) is asked again. A stale reuse can
+    only refuse, never hand a live holder's name away."""
+    asked: dict[tuple, str] = {}
+
+    def probe(pid_: int, key_: Optional[str]) -> str:
+        if asked.get((pid_, key_), DEAD) == DEAD:
+            asked[(pid_, key_)] = instance_state(pid_, key_)
+        return asked[(pid_, key_)]
+
+    return probe
 
 
 def restore(
@@ -381,27 +383,19 @@ def restore(
     candidates that add a list entry (``new``). With anything accepted, every
     row of this process is reranked and its bindings renumbered from
     ``plan(new_recipients, own_order)``, then the transaction commits: the only
-    durable boundary. Returns ``accepted`` (recipients), ``new``, ``outcomes``
-    ``{lane: (outcome, reason)}``, ``order`` and ``inherited``.
+    durable boundary. Returns ``accepted`` (recipients), ``new`` and
+    ``outcomes`` ``{lane: (outcome, reason)}``.
     """
     pid, key = current_identity()
     stamp = _iso(now_fn())
-    asked: dict[tuple, str] = {}
-
-    def probe(pid_: int, key_: Optional[str]) -> str:
-        if asked.get((pid_, key_), DEAD) == DEAD:  # re-ask a grant, reuse a refusal
-            asked[(pid_, key_)] = instance_state(pid_, key_)
-        return asked[(pid_, key_)]
-
-    accepted, new, outcomes, inherited = [], [], {}, {}
-    order: list[tuple[str, int]] = []
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    probe = _refusing_probe()
+    accepted, new, outcomes = [], [], {}
+    with closing(_connect(db_path)) as conn:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             if attribution(thread) != thread:
                 conn.rollback()
                 return {"stopped": True, "accepted": [], "new": [], "outcomes": {}}
-            bindings.ensure(conn)
             for c in candidates:
                 lane = c["lane"]
                 if c["new"] and free <= 0:
@@ -412,14 +406,7 @@ def restore(
                 # The registry grant for adopt too: held here is memory, and a
                 # name restored without its row is one the wake never announces.
                 if reason is None:
-                    if not accepted and key is not None:
-                        conn.execute(
-                            "DELETE FROM agent_sessions WHERE pid = ? AND process_key IS NOT ?",
-                            (pid, key),
-                        )
-                    inherited[lane] = _unread_for(conn, lane)
-                    conn.execute("DELETE FROM agent_sessions WHERE lane = ? AND pid != ?", (lane, pid))
-                    _upsert(
+                    _grant(
                         conn, pid=pid, lane=lane, agent=agent, label=lane.split(":", 1)[1],
                         key=key, cwd=str(Path.cwd()), stamp=stamp,
                         host_pid=host_pid, host_key=host_key,
@@ -448,14 +435,7 @@ def restore(
             final = list(plan(new, order))
             rerank(conn, pid=pid, key=key, order=final)
             bindings.renumber(conn, thread=thread, pid=pid, key=key, order=final)
-    return {
-        "stopped": False,
-        "accepted": accepted,
-        "new": new,
-        "outcomes": outcomes,
-        "order": order,
-        "inherited": inherited,
-    }
+    return {"stopped": False, "accepted": accepted, "new": new, "outcomes": outcomes}
 
 
 def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[tuple]:
@@ -477,21 +457,26 @@ def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[t
     return None
 
 
-def _upsert(
-    conn, *, pid, lane, agent, label, key, cwd, stamp, host_pid, host_key, seq=None
-) -> None:
-    """Write one (process, lane) row, creating it only if not already there.
+def _grant(conn, *, pid, lane, agent, label, key, cwd, stamp, host_pid, host_key) -> None:
+    """Make ``lane`` this process's: end every other hold on it, and write its
+    one (process, lane) row.
 
-    UPDATE-then-INSERT rather than INSERT OR REPLACE, so ``started_at`` and
-    ``claimed_at`` keep saying when the session and the lane began instead of
-    resetting on every heartbeat, and rather than ON CONFLICT upsert, which
-    needs SQLite 3.24+ - the store is otherwise readable by older builds and one
-    statement is not worth the floor.
+    Rows a reused pid's predecessor left go first, or this process would inherit
+    their lanes. UPDATE-then-INSERT rather than INSERT OR REPLACE, so
+    ``started_at`` and ``claimed_at`` keep saying when the session and the lane
+    began instead of resetting on every heartbeat, and rather than ON CONFLICT
+    upsert, which needs SQLite 3.24+ - the store is otherwise readable by older
+    builds and one statement is not worth the floor.
 
-    Shared by ``register`` and ``claim`` because it is one rule. Two copies of
-    an upsert is how ``started_at`` ends up resetting on one path and not the
+    Every grant comes through here because it is one rule. Two copies of an
+    upsert is how ``started_at`` ends up resetting on one path and not the
     other, and nothing about that reads as wrong at either site.
     """
+    if key is not None:
+        conn.execute(
+            "DELETE FROM agent_sessions WHERE pid = ? AND process_key IS NOT ?", (pid, key)
+        )
+    conn.execute("DELETE FROM agent_sessions WHERE lane = ? AND pid != ?", (lane, pid))
     # COALESCE, so ``label=None`` means "leave it alone" rather than "clear it".
     # A lane's label is the name it was CLAIMED under and never changes, but
     # both callers rewrite every retained lane on each pass and pass None for
@@ -499,40 +484,26 @@ def _upsert(
     # from every previous lane - and if the new claim was then rolled back, from
     # the one the session was still answering to, leaving list_agents
     # advertising it with no label at all.
-    # ``seq`` likewise: None keeps a row's place, a rank rewrites it.
     cur = conn.execute(
         "UPDATE agent_sessions SET agent = ?, label = COALESCE(?, label),"
         " process_key = ?, cwd = ?, last_seen = ?, host_pid = COALESCE(?, host_pid),"
-        " host_key = CASE WHEN ? IS NULL THEN host_key ELSE ? END, seq = COALESCE(?, seq)"
+        " host_key = CASE WHEN ? IS NULL THEN host_key ELSE ? END"
         " WHERE pid = ? AND lane = ?",
-        (agent, label, key, cwd, stamp, host_pid, host_pid, host_key, seq, pid, lane),
+        (agent, label, key, cwd, stamp, host_pid, host_pid, host_key, pid, lane),
     )
     if cur.rowcount == 0:
         # `seq`, not the timestamp, is what orders a session's names. Stored
         # times have second precision, so two claims inside one second are
         # indistinguishable by time and the sort would fall back to the lane
         # TEXT - making a rapid rename advertise whichever name happens to sort
-        # last. A per-process counter cannot tie.
+        # last. A per-process counter cannot tie. A new row goes last; a caller
+        # that knows the whole order writes it after (``rerank``).
         conn.execute(
             "INSERT INTO agent_sessions (pid, lane, agent, label, process_key, cwd,"
             " started_at, last_seen, claimed_at, host_pid, host_key, seq)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            " COALESCE(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_sessions WHERE pid = ?)))",
-            (
-                pid,
-                lane,
-                agent,
-                label,
-                key,
-                cwd,
-                stamp,
-                stamp,
-                stamp,
-                host_pid,
-                host_key,
-                seq,
-                pid,
-            ),
+            " (SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_sessions WHERE pid = ?))",
+            (pid, lane, agent, label, key, cwd, stamp, stamp, stamp, host_pid, host_key, pid),
         )
 
 
@@ -615,7 +586,6 @@ def _acquire(
     # its seq and a new one goes last - which put a derived lane granted after a
     # claim (refused at startup, regained later) above that claim, advertising
     # the derived name while the process answers to the claim.
-    rank = {lane: i for i, lane in enumerate(requested, 1)} if ranked else {}
     if host_pid is not None and instance_state(host_pid, host_key) == DEAD:
         return {
             "ok": False,
@@ -628,17 +598,9 @@ def _acquire(
     accepted, refused = [], []
     inherited = 0
     # Probed before the single writer is reserved, not while holding it: the
-    # rule runs once outside, and inside an answer that REFUSES (alive,
-    # unknown) is reused, while one that would grant (dead) is asked again.
-    # A stale reuse can only refuse, never hand a live holder's name away.
-    asked: dict[tuple, str] = {}
-
-    def probe(pid_: int, key_: Optional[str]) -> str:
-        if asked.get((pid_, key_), DEAD) == DEAD:
-            asked[(pid_, key_)] = instance_state(pid_, key_)
-        return asked[(pid_, key_)]
-
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    # rule runs once outside, and inside a refusal is reused.
+    probe = _refusing_probe()
+    with closing(_connect(db_path)) as conn:
         for lane in requested:
             _refusal(conn, lane, pid, probe)
         with conn:
@@ -650,27 +612,10 @@ def _acquire(
                         conn.rollback()
                         return refusal
                     refused.append(lane)
-                    if lane in rank:
-                        # Its place is kept in order, never granted: only a row
-                        # this very process already has is touched.
-                        conn.execute(
-                            "UPDATE agent_sessions SET seq = ?"
-                            " WHERE pid = ? AND lane = ? AND process_key IS ?",
-                            (rank[lane], pid, lane, key),
-                        )
                     continue
-                if not accepted and key is not None:
-                    conn.execute(
-                        "DELETE FROM agent_sessions WHERE pid = ? AND process_key IS NOT ?",
-                        (pid, key),
-                    )
                 if lane == primary:
                     inherited = _unread_for(conn, lane)
-                conn.execute(
-                    "DELETE FROM agent_sessions WHERE lane = ? AND pid != ?",
-                    (lane, pid),
-                )
-                _upsert(
+                _grant(
                     conn,
                     pid=pid,
                     lane=lane,
@@ -681,9 +626,10 @@ def _acquire(
                     stamp=stamp,
                     host_pid=host_pid,
                     host_key=host_key,
-                    seq=rank.get(lane),
                 )
                 accepted.append(lane)
+            if ranked:  # a refused lane too: it keeps its place, if it has a row
+                rerank(conn, pid=pid, key=key, order=requested)
             bound = False
             if binding is not None and primary in accepted:
                 if binding == "unbind" or key is None:
@@ -754,7 +700,7 @@ def granted(
 ) -> tuple[str, ...]:
     """Return only this process's uncontested, durable lane grants."""
     if conn is None:
-        with closing(_connect(_resolve_db(db_path))) as snapshot:
+        with closing(_connect(db_path)) as snapshot:
             snapshot.execute("BEGIN")
             return granted(lanes, conn=snapshot)
     pid, key = current_identity()
@@ -770,26 +716,33 @@ def granted(
     return tuple(owned)
 
 
-def _group(rows: list[sqlite3.Row]) -> list[dict]:
+def _group(rows: list[sqlite3.Row], probe: Callable[..., str]) -> list[dict]:
     """Collapse per-lane rows into one entry per session.
 
     ``lane`` is the name the session is ADDRESSED by - the most recently
     claimed - while ``lanes`` is everything it can still consume. Reporting
     only the current one is what let a renamed session's old lane read as
     unheld.
+
+    Two creation keys under one pid are two processes, both listed while
+    neither can be probed. A row with no key goes with the newest of them:
+    nothing says which it is.
     """
-    by_pid: dict[int, dict] = {}
-    for row in sorted(rows, key=lambda r: (r["pid"], r["seq"])):
-        entry = by_pid.get(row["pid"])
+    rows = sorted(rows, key=lambda r: (r["pid"], r["seq"]))
+    newest = {r["pid"]: r["process_key"] for r in rows if r["process_key"]}
+    by_identity: dict[tuple, dict] = {}
+    for row in rows:
+        key = row["process_key"] or newest.get(row["pid"])
+        entry = by_identity.get((row["pid"], key))
         if entry is None:
-            entry = _row_to_dict(row)
+            entry = _row_to_dict({**dict(row), "process_key": key}, probe)
             entry["lanes"] = []
-            by_pid[row["pid"]] = entry
+            by_identity[row["pid"], key] = entry
         entry["lanes"].append(row["lane"])
-        # Rows are in claimed_at order, so the last one wins as the current name.
+        # Rows are in seq (claim) order, so the last one wins as the current name.
         entry["lane"] = row["lane"]
         entry["label"] = row["label"]
-    return sorted(by_pid.values(), key=lambda e: (e["started_at"], e["pid"]))
+    return sorted(by_identity.values(), key=lambda e: (e["started_at"], e["pid"]))
 
 
 def live(
@@ -802,7 +755,6 @@ def live(
     Prunes the dead as it goes, so the registry answers "who is here" and
     never accumulates the stale destinations it exists to stop reporting.
     """
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
         _prune_dead(conn)
         sql = "SELECT * FROM agent_sessions"
@@ -814,7 +766,8 @@ def live(
         # Re-check rather than trust the prune: a session can exit between the
         # DELETE and the SELECT, and reporting a destination that has just gone
         # is the failure this module exists to remove.
-        sessions = _group([r for r in rows if _is_live(r)])
+        probe = functools.lru_cache(maxsize=None)(instance_state)
+        sessions = _group([r for r in rows if _is_live(r, probe)], probe)
         revisions = _revisions(conn)
         for session in sessions:
             # None: an older revision, or a process with no identity token.
@@ -828,7 +781,6 @@ def holders(lane: str, *, db_path: Optional[Path] = None) -> list[dict]:
     Normally zero or one. Older revisions can leave conflicting live rows,
     so callers receive a list and can report the conflict.
     """
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
         rows = conn.execute("SELECT * FROM agent_sessions WHERE lane = ?", (lane,))
         return [_row_to_dict(r) for r in rows if _is_live(r)]
@@ -881,7 +833,6 @@ def unregister(*, pid: Optional[int] = None, db_path: Optional[Path] = None) -> 
     read either way - but a clean shutdown that says so keeps the registry
     honest between a session ending and anyone next looking.
     """
-    db_path = _resolve_db(db_path)
     pid = os.getpid() if pid is None else pid
     with closing(_connect(db_path)) as conn:
         with conn:

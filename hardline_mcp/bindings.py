@@ -19,27 +19,15 @@ their own. Every lane is a qualified recipient (``codex:name``), never a label.
 
 from __future__ import annotations
 
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .mailbox import THREAD_NAMES_INDEX, THREAD_NAMES_TABLE, _connect, _resolve_db
-
-
-def ensure(conn: sqlite3.Connection) -> None:
-    """The table and its index, inside the caller's transaction."""
-    conn.execute(THREAD_NAMES_TABLE)
-    conn.execute(THREAD_NAMES_INDEX)
-
-
-def _absent(exc: sqlite3.OperationalError) -> bool:
-    return "no such table" in str(exc)
+from .mailbox import _connect
 
 
 def bind(conn, *, lane: str, thread: str, pid: int, key: str, stamp: str) -> None:
     """``lane`` now belongs to ``thread``, held by (pid, key); placed by ``renumber``."""
-    ensure(conn)
     conn.execute(
         "INSERT OR REPLACE INTO thread_names (lane, thread, seq, pid, process_key, bound_at)"
         " VALUES (?, ?, 0, ?, ?, ?)",
@@ -50,7 +38,6 @@ def bind(conn, *, lane: str, thread: str, pid: int, key: str, stamp: str) -> Non
 def unbind_lane(conn, lane: str) -> None:
     """An explicit claim that cannot be attributed: the name no longer belongs
     to whichever thread last claimed it."""
-    ensure(conn)
     conn.execute("DELETE FROM thread_names WHERE lane = ?", (lane,))
 
 
@@ -58,7 +45,6 @@ def withdraw(conn, *, lane: str, pid: int, key: Optional[str], thread: Optional[
     """A release of ``lane``: drop the binding this process wrote, or the one
     for its pinned ``thread`` whoever wrote it, so a released name never comes
     back. A binding another thread holds through another writer stays."""
-    ensure(conn)
     return conn.execute(
         "DELETE FROM thread_names WHERE lane = ?"
         " AND ((pid = ? AND process_key IS ?) OR (? IS NOT NULL AND thread = ?))",
@@ -95,32 +81,22 @@ def own_order(conn, *, thread: str, pid: int, key: Optional[str]) -> list[tuple[
     ]
 
 
-def page(
-    conn, *, thread: str, prefix: str, before: Optional[int], limit: int
-) -> Optional[list[dict]]:
+def page(conn, *, thread: str, prefix: str, before: Optional[int], limit: int) -> list[dict]:
     """One page of ``thread``'s bindings under ``prefix`` (``codex:``), newest
-    seq first, below ``before``; None when the table does not exist (a store
-    an older revision built), which is not the same as no bindings."""
-    try:
-        rows = conn.execute(
-            "SELECT lane, thread, seq, pid, process_key FROM thread_names"
-            " WHERE thread = ? AND substr(lane, 1, ?) = ? AND (? IS NULL OR seq < ?)"
-            " ORDER BY seq DESC LIMIT ?",
-            (thread, len(prefix), prefix, before, before, limit),
-        ).fetchall()
-    except sqlite3.OperationalError as exc:
-        if not _absent(exc):
-            raise
-        return None
-    keys = ("lane", "thread", "seq", "pid", "process_key")
-    return [dict(zip(keys, r)) for r in rows]
+    seq first, below ``before``."""
+    rows = conn.execute(
+        "SELECT lane, thread, seq, pid, process_key FROM thread_names"
+        " WHERE thread = ? AND substr(lane, 1, ?) = ? AND (? IS NULL OR seq < ?)"
+        " ORDER BY seq DESC LIMIT ?",
+        (thread, len(prefix), prefix, before, before, limit),
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def unbind(lane: str, thread: str, *, db_path: Optional[Path] = None) -> bool:
     """Dismiss ``lane`` for ``thread``: it is not brought back. True if a row went."""
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    with closing(_connect(db_path)) as conn:
         with conn:
-            ensure(conn)
             return conn.execute(
                 "DELETE FROM thread_names WHERE lane = ? AND thread = ?", (lane, thread)
             ).rowcount > 0
@@ -133,19 +109,10 @@ def unheld(
     first: what async admission refuses on. One indexed read, as of now; another
     process can bind after it, which admission accepts as its boundary."""
     held = set(held)
-    with closing(_connect(_resolve_db(db_path))) as conn:
-        try:
-            rows = conn.execute(
-                "SELECT lane, pid, process_key FROM thread_names"
-                " WHERE thread = ? AND substr(lane, 1, ?) = ? ORDER BY seq DESC",
-                (thread, len(prefix), prefix),
-            ).fetchall()
-        except sqlite3.OperationalError as exc:
-            if not _absent(exc):
-                raise
-            return []
-    return [
-        {"lane": lane, "pid": pid, "process_key": key}
-        for lane, pid, key in rows
-        if lane not in held
-    ]
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT lane, pid, process_key FROM thread_names"
+            " WHERE thread = ? AND substr(lane, 1, ?) = ? ORDER BY seq DESC",
+            (thread, len(prefix), prefix),
+        ).fetchall()
+    return [dict(r) for r in rows if r["lane"] not in held]

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "if not (_is_setting(name.upper()) or name.upper().startswith(\"CLAUDE_\"))",
+  "after": "if True",
+  "tests": [
+    "tests/test_bridge.py::test_a_worker_takes_its_settings_from_its_session_alone"
+  ]
+}
