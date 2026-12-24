@@ -5,6 +5,13 @@ delegate work through [MCP](https://modelcontextprotocol.io). Each client runs
 its own server; all share one SQLite mailbox. Messages survive disconnected
 sessions and restarts.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dash-dark.png">
+  <img src="docs/images/dash-light.png" alt="The hardline dashboard: a board of which Claude, Codex and Hermes sessions call each other, call volume over the last hour, active lines, a roundtable in progress, reviews, and the latest calls.">
+</picture>
+
+`hardline-mcp dash` shows this page live in your browser (example data).
+
 ## Get started
 
 Use **Python 3.10+**. Agent CLIs are needed for delegated work and CLI delivery;
