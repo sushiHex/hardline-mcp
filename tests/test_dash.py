@@ -1,6 +1,7 @@
 """The live dashboard: what it shows, what it must never show, and who may ask."""
 
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -148,6 +149,20 @@ def test_a_session_hosted_by_a_spawned_cli_is_temporary(tmp_path):
     got = dash.state(db, probe=lambda pid, key: procid.ALIVE)
     assert {lane["lane"]: lane["temp"] for lane in got["lanes"]} == {"claude:worker": True, "claude:regular": False}
     assert got["temporary"] == ["claude:worker"]
+
+
+def test_a_session_on_a_spawned_clis_reused_pid_is_not_temporary(tmp_path):
+    db = tmp_path / "mb.db"
+    server, host = os.getpid(), os.getppid()
+    sessions.register(
+        agent="claude", lanes=["claude:x"], host_pid=host, host_key=procid.process_key(host), db_path=db
+    )
+    job = jobs.create(agent="claude", requester="claude:y", label="w", request={}, db_path=db)
+    jobs.mark_running(job, db_path=db)
+    for pid in (server, host):
+        for key, temp in ((procid.process_key(pid), True), ("another start", False)):
+            assert jobs.set_child_pid(job, pid, started_key=key, db_path=db)
+            assert [lane["temp"] for lane in dash.state(db)["lanes"]] == [temp]
 
 
 def test_playbook_jobs_are_recognised_by_their_label(tmp_path):
