@@ -39,6 +39,7 @@ Only the executable is resolved this way; the fixed subcommand
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import math
@@ -52,6 +53,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
@@ -104,15 +106,11 @@ _DISPATCH = {
 # longer than the lightweight live-message adapters.
 _TIMEOUT_S = 180
 _CLAUDE_TIMEOUT_S = 900
-# Deep Codex repository reviews can run for multiple hours. Keep them bounded,
-# but allow four hours by default; HARDLINE_CODEX_TIMEOUT_S remains the operator
-# override for installations that need a tighter or looser ceiling.
-_CODEX_TIMEOUT_S = 14400
 # A run that streams its progress (Claude stream-json, Codex --json) is judged
 # by silence, not age: a wall clock alone killed a healthy review that had
 # written a megabyte of events at fifteen minutes, while a wedged one sat out
-# the whole budget. So a streaming run gets the long ceiling, for Claude too,
-# and ends early only after this long with no output at all
+# the whole budget. So a streaming run, every Codex one included, gets the long
+# ceiling (deep reviews run for hours) and ends early only after this long with no output at all
 # (HARDLINE_<AGENT>_IDLE_S). The plain `claude -p` call prints nothing until it
 # is done, so it keeps its wall clock.
 #
@@ -401,6 +399,16 @@ _CODEX_NO_SECRET_ENV = ["-c", "shell_environment_policy.ignore_default_excludes=
 _CREDENTIAL_NAME = re.compile("KEY|SECRET|TOKEN", re.IGNORECASE)  # Codex's default excludes
 
 
+def _resolved(paths: list[Path]) -> list[Path]:
+    """Every path resolved, together: each waits on Windows' mount manager, 20 ms
+    or more, and there are about 80."""
+    try:
+        with ThreadPoolExecutor(16) as pool:
+            return list(pool.map(Path.resolve, paths))
+    except RuntimeError:  # at exit, which awaits running jobs, no pool takes work
+        return [path.resolve() for path in paths]
+
+
 def _codex_pin(
     sandbox: _CodexSandbox, write: bool, env: dict, cwd: str | None, clean: bool = False
 ) -> list[str]:
@@ -428,10 +436,11 @@ def _codex_pin(
     """
     if not sandbox.profile:
         return _CODEX_NO_SECRET_ENV + ["--sandbox", "workspace-write" if write else "read-only"]
+    paths = _codex_unreadable(env, clean)
     spellings = dict.fromkeys(
         next((above for above in reversed(spelling.parents) if not above.exists()), spelling)
-        for path in _codex_unreadable(env, clean)
-        for spelling in (Path(os.path.abspath(path)), path.resolve())
+        for path, real in zip(paths, _resolved(paths))
+        for spelling in (Path(os.path.abspath(path)), real)
     )
     access = {
         path: "deny" for path in spellings if not any(other in path.parents for other in spellings)
@@ -710,8 +719,8 @@ _CONSOLE_LAUNCHER = "hardline-mcp.exe"
 # happen: the lane hashed getppid() while the agent could match any of three
 # ancestors, so a wrapper made them describe different processes, and a parent
 # exiting between the two walks made them describe different INSTANCES. The
-# work is also not trivial - naming an ancestor enumerates every process on the
-# machine - and this is read on nearly every mailbox operation.
+# work is also not trivial - every ancestor is opened and asked several times -
+# and this is read on nearly every mailbox operation.
 _session_anchor: list[dict] = []
 
 
@@ -1246,10 +1255,8 @@ def positive_int_env(key: str, default: int, *, unit: str = "") -> int:
 def _timeout_for(agent: str, *, streaming: bool = False) -> int:
     if agent not in {"claude", "codex"}:
         return _TIMEOUT_S
-    if streaming:
-        default = _STREAMING_TIMEOUT_S
-    else:
-        default = _CLAUDE_TIMEOUT_S if agent == "claude" else _CODEX_TIMEOUT_S
+    plain = agent == "claude" and not streaming  # Codex always streams
+    default = _CLAUDE_TIMEOUT_S if plain else _STREAMING_TIMEOUT_S
     return positive_int_env(
         f"HARDLINE_{agent.upper()}_TIMEOUT_S", default, unit="seconds"
     )
@@ -1314,8 +1321,8 @@ def _batch_argument_refused(argv: list[str]) -> str | None:
             return (
                 f"{os.path.basename(argv[0])} is a batch file run through cmd.exe, and "
                 f"argument {index} contains {shown}, which cmd.exe would act on instead "
-                "of passing through. Point HARDLINE_CODEX_CMD (or the matching "
-                "HARDLINE_*_CMD) at the agent's native executable."
+                "of passing through. Name a native executable instead: for an "
+                "agent, in HARDLINE_CODEX_CMD or the matching HARDLINE_*_CMD."
             )
     return None
 
@@ -3020,43 +3027,9 @@ def ask_codex(
         model, resolution = resolve_codex_model(
             model, mode=mode, workdir=workdir, context=context
         )
-    result = _ask_codex_validated(
-        prompt,
-        model=model,
-        effort=effort,
-        mode=mode,
-        workdir=workdir,
-        write=write,
-        on_spawn=on_spawn,
-        github=github,
-        github_exclude=github_exclude,
-        context=context,
-    )
-    if resolution is not None:
-        # On failure too: "Codex rejected gpt-6-astra" needs to say that the
-        # caller wrote "astra", or the mismatch is unexplainable.
-        result["model_resolution"] = resolution
-    return result
-
-
-def is_codex_family(model: str | None) -> bool:
-    """Whether ``resolve_codex_model`` would consult the catalog for this."""
-    return model is not None and bool(_CODEX_FAMILY.fullmatch(model))
-
-
-def _ask_codex_validated(
-    prompt: str,
-    *,
-    model: str | None,
-    effort: str,
-    mode: str,
-    workdir: str | None,
-    write: bool,
-    on_spawn: "Callable[[int], None] | None",
-    github: str | None = None,
-    github_exclude: list | None = None,
-    context: str = "default",
-) -> dict:
+    # On failure too: "Codex rejected gpt-6-astra" needs to say that the
+    # caller wrote "astra", or the mismatch is unexplainable.
+    noted = {} if resolution is None else {"model_resolution": resolution}
     argv = _prefix_for("codex") + ["--ephemeral"]
     # Before anything is spawned, isolation probes included: an invalid timeout
     # or sandbox is a configuration error to report at once, not after a probe
@@ -3066,8 +3039,7 @@ def _ask_codex_validated(
         _idle_for("codex")  # every call streams, so this is read too
         sandbox = _codex_sandbox()
     except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    argv += sandbox.overrides
+        return {"ok": False, "error": str(exc), **noted}
     # Every call, bare ones included, reads Codex's JSONL events: only they
     # show a turn whose commands never started (#47), which plain text hides.
     attachment = None
@@ -3077,10 +3049,11 @@ def _ask_codex_validated(
             github, github_exclude, on_spawn, local_checkout=workdir is not None
         )
         if failure is not None:
-            return failure
+            return {**failure, **noted}
+        noted["github"] = attachment["summary"]
     result = _ask_codex_structured(
         prompt,
-        argv,
+        argv + sandbox.overrides,
         model=model,
         effort=effort,
         mode=mode,
@@ -3091,9 +3064,12 @@ def _ask_codex_validated(
         sandbox=sandbox,
         context=context,
     )
-    if attachment is not None:
-        result["github"] = attachment["summary"]
-    return result
+    return {**result, **noted}
+
+
+def is_codex_family(model: str | None) -> bool:
+    """Whether ``resolve_codex_model`` would consult the catalog for this."""
+    return model is not None and bool(_CODEX_FAMILY.fullmatch(model))
 
 
 _CODEX_GIT_REFUSAL = "--skip-git-repo-check was not specified"
@@ -3303,7 +3279,7 @@ def _ask_codex_structured(
     sandbox: _CodexSandbox,
     context: str = "default",
 ) -> dict:
-    """The telemetry path; ``argv`` is the resolved ``codex exec --ephemeral``
+    """Every Codex run; ``argv`` is the resolved ``codex exec --ephemeral``
     with ``sandbox``'s overrides."""
     exe = argv[0]
     clean = context == "clean"
@@ -3454,44 +3430,55 @@ def _thread_started(output: str | None) -> bool:
 
 def _codex_outcome(run: dict, model: str | None, effort: str, subscription_configured) -> dict:
     """One finished ``codex exec --json`` run as the call's result."""
-    failed_output = run.pop("_stdout", "")
     if not run.get("ok") and _CODEX_GIT_REFUSAL in (run.get("error") or ""):
         run["hint"] = (
             "Codex writes only inside a git repository (its message says 'trusted', but it "
             "tests for a repository): run write=True in one, or git init the workdir. "
             "Read-only runs are not refused."
         )
-    if not run.get("ok"):
-        if failed_output:
-            parsed = _parse_codex_jsonl(
-                failed_output,
-                requested_model=model,
-                requested_effort=effort,
-                subscription_configured=subscription_configured,
-            )
-            # A structured turn.failed is the most useful answer; return it,
-            # with the exit code and timing the process reported.
-            if not parsed.get("ok") and "thread_id" in parsed:
-                return _carry_process_telemetry(parsed, run)
-            # The turn completed and the process then never exited, until a
-            # limit stopped it: the answer is whole, so it is the result.
-            if parsed.get("ok") and run.get("timed_out"):
-                return _completed_before_the_stop(parsed, run)
-            # Otherwise the excerpt was computed and then thrown away, so a
-            # nonzero exit surfaced only "exit 1: ..." and the agent's actual
-            # output vanished - the same unrecoverable-failure shape this
-            # evidence exists to prevent. Attach it to the process error.
-            run.update(_raw_evidence(failed_output))
-        return run
-    return _carry_process_telemetry(
-        _parse_codex_jsonl(
-            run.get("reply", ""),
+    return _stream_outcome(
+        run,
+        functools.partial(
+            _parse_codex_jsonl,
             requested_model=model,
             requested_effort=effort,
             subscription_configured=subscription_configured,
         ),
-        run,
     )
+
+
+def _stream_outcome(run: dict, parse: "Callable[[str], dict]") -> dict:
+    """One finished streaming run as the call's result; ``parse`` reads its output.
+
+    A failed run's output is still the agent's own account, and possibly an
+    answer already paid for.
+    """
+    failed_output = run.pop("_stdout", "")
+    if run.get("ok"):
+        return _carry_process_telemetry(parse(run.get("reply", "")), run)
+    if not failed_output:
+        return run
+    parsed = parse(failed_output)
+    if parsed.get("ok") and run.get("timed_out"):
+        # The turn completed and the process then never exited, until a limit
+        # stopped it: the answer is whole, so it is the result.
+        return _completed_before_the_stop(parsed, run)
+    if "thread_id" not in parsed and "usage" not in parsed:
+        # Nothing the agent ended with (``_unparsed_error``). The process error
+        # alone said only "exit 1: ...", and the output it had was lost.
+        run.update(_raw_evidence(failed_output))
+        return run
+    # The stream's own account carries the real reason: Codex's turn.failed,
+    # Claude's error result (a model Claude Code will not serve, say). But the
+    # run failed whatever it says, so an answer it holds is partial - an
+    # is_error result's "reply" is only its error.
+    reply = parsed.pop("reply", "")
+    if reply and reply != parsed.get("error"):
+        parsed["partial_reply"] = reply
+    if parsed.get("ok"):
+        parsed["ok"] = False
+        parsed["error"] = run["error"]
+    return _carry_process_telemetry(parsed, run)
 
 
 # Process-level facts that belong to the RUN, not to anything the agent said.
@@ -3499,7 +3486,9 @@ def _codex_outcome(run: dict, model: str | None, effort: str, subscription_confi
 # they silently dropped them, on success and on a structured failure alike, and
 # "how long did that take / what budget was it under / how did it exit" became
 # unanswerable on exactly the calls slow or broken enough for anyone to ask.
-_PROCESS_TELEMETRY = ("elapsed_s", "timeout_s", "exit_code", "stdin_shortfall")
+_PROCESS_TELEMETRY = (
+    "elapsed_s", "timeout_s", "exit_code", "stdin_shortfall", "child_recorded", "warning",
+)
 
 
 def _completed_before_the_stop(parsed: dict, run: dict) -> dict:
@@ -3651,29 +3640,13 @@ def _fetch_subscription_quota() -> dict:
         raise RuntimeError("quota router command must be a non-empty JSON argv array")
     timeout = _quota_env_float("HARDLINE_QUOTA_ROUTER_TIMEOUT", 30.0)
     timeout = min(120.0, max(1.0, timeout))
+    # Not subprocess.run: on Windows its timeout waits for every process the
+    # collector started, holding the Claude dispatch lock all the while.
+    run = _run_cmd(argv, timeout_s=timeout)
+    if not run["ok"]:
+        raise RuntimeError(f"quota router command failed: {run['error'][:500]}")
     try:
-        completed = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            # The collector is the owner's JSON emitter; name the encoding
-            # rather than inherit the Windows locale codepage (cp1252).
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-            close_fds=True,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RuntimeError(f"quota router command failed: {exc}") from exc
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()
-        raise RuntimeError(
-            f"quota router command exited {completed.returncode}: {detail[:500]}"
-        )
-    try:
-        payload = json.loads(completed.stdout)
+        payload = json.loads(run["reply"])
     except json.JSONDecodeError as exc:
         raise RuntimeError("quota router command returned invalid JSON") from exc
     if not isinstance(payload, dict):
@@ -3716,33 +3689,14 @@ def _claude_quota_route(
         "reserve_percent": reserve,
         "reserve_enforced": False,
     }
-    if override_claude_reserve or override_reason is not None:
-        normalized_reason = (
-            override_reason.strip() if isinstance(override_reason, str) else ""
-        )
+    if override_claude_reserve:
+        # The reason was validated before the plan (server._plan_claude_dispatch).
         base["reserve_override"] = {
-            "requested": override_claude_reserve,
+            "requested": True,
             "applied": False,
-            "reason": normalized_reason or None,
+            "reason": override_reason,
             "authority": "caller_asserted",
         }
-        if not override_claude_reserve or not normalized_reason:
-            base.update(
-                quota_status="invalid_override",
-                reserve_enforced=True,
-                reason=(
-                    "override_claude_reserve=true requires a non-empty "
-                    "override_reason; override_reason is invalid without the override flag."
-                ),
-            )
-            return base
-        if len(normalized_reason) > 500:
-            base.update(
-                quota_status="invalid_override",
-                reserve_enforced=True,
-                reason="override_reason exceeds the 500-character audit limit.",
-            )
-            return base
     try:
         snapshot = _fetch_subscription_quota()
         providers = snapshot["providers"]
@@ -3761,7 +3715,6 @@ def _claude_quota_route(
             )
     except (KeyError, TypeError, ValueError, OverflowError, RuntimeError) as exc:
         base.update(
-            selected_provider=None,
             quota_status="unavailable",
             reserve_enforced=True,
             reason=f"Claude quota telemetry unavailable; failing closed: {exc}",
@@ -3781,63 +3734,37 @@ def _claude_quota_route(
         claude_reset_at_utc=claude_weekly.get("reset_at_utc"),
         chatgpt_reset_at_utc=chatgpt_weekly.get("reset_at_utc"),
     )
-    if claude.get("status") != "available" or claude_remaining <= 0:
-        redirect_available = (
-            not require_claude
-            and chatgpt.get("status") == "available"
-            and chatgpt_remaining > 0
-        )
+    exhausted = claude.get("status") != "available" or claude_remaining <= 0
+    below_reserve = claude_remaining <= reserve
+    redirectable = not require_claude and chatgpt.get("status") == "available"
+    if exhausted or (below_reserve and not override_claude_reserve):
         base.update(
-            selected_provider="chatgpt" if redirect_available else None,
+            selected_provider="chatgpt" if redirectable and chatgpt_remaining > 0 else None,
             reserve_enforced=True,
             reason=(
                 "Claude quota is unavailable or exhausted "
                 f"({claude_remaining:g}% weekly remaining)."
-            ),
-        )
-        return base
-    below_reserve = claude_remaining <= reserve
-    if below_reserve and not override_claude_reserve:
-        redirect_available = (
-            not require_claude
-            and chatgpt.get("status") == "available"
-            and chatgpt_remaining > 0
-        )
-        base.update(
-            selected_provider="chatgpt" if redirect_available else None,
-            reserve_enforced=True,
-            reason=(
-                f"Claude weekly reserve protected at {claude_remaining:g}% "
+                if exhausted
+                else f"Claude weekly reserve protected at {claude_remaining:g}% "
                 f"remaining (floor {reserve:g}%)."
             ),
         )
         return base
-    if require_claude:
-        if below_reserve:
-            base["reserve_override"]["applied"] = True
-        base.update(
-            selected_provider="claude",
-            reserve_enforced=False,
-            reason=(
-                "Explicit one-call Claude reserve override applied."
-                if below_reserve
-                else "Caller marked the task Claude-specific and reserve remains available."
-            ),
-        )
-        return base
-    if chatgpt.get("status") == "available" and chatgpt_remaining > claude_remaining:
+    if redirectable and chatgpt_remaining > claude_remaining:
         base.update(
             selected_provider="chatgpt",
             reason="ChatGPT has more weekly allowance remaining than Claude.",
         )
         return base
-    base.update(
-        selected_provider="claude",
-        reserve_enforced=False,
-        reason="Claude has at least as much weekly allowance remaining as ChatGPT.",
-    )
     if below_reserve:
         base["reserve_override"]["applied"] = True
+    if not require_claude:
+        reason = "Claude has at least as much weekly allowance remaining as ChatGPT."
+    elif below_reserve:
+        reason = "Explicit one-call Claude reserve override applied."
+    else:
+        reason = "Caller marked the task Claude-specific and reserve remains available."
+    base.update(selected_provider="claude", reason=reason)
     return base
 
 
@@ -4054,42 +3981,14 @@ def _ask_claude_structured(
     finally:
         if neutral_cwd:
             shutil.rmtree(neutral_cwd, ignore_errors=True)
-    failed_output = run.pop("_stdout", "")
-    if not run.get("ok"):
-        # A failed run's stdout is still Claude's own account, and possibly a
-        # reply already paid for. Its result event, when there is one, carries
-        # the real reason (a model Claude Code will not serve, say), as Codex's
-        # turn.failed does on its twin path. Only a parsed result has "usage";
-        # _unparsed_error does not.
-        if failed_output:
-            parsed = _parse_claude_stream(
-                failed_output,
-                requested_model=model,
-                requested_effort=effort,
-                require_base_subscription=mode == "advisory",
-            )
-            if parsed.get("ok") and run.get("timed_out"):
-                return _completed_before_the_stop(parsed, run)  # as Codex's twin
-            if "usage" in parsed:
-                # The run failed whatever the stream says. An answer it holds
-                # is partial - an is_error result's "reply" is only its error.
-                reply = parsed.pop("reply", "")
-                if reply and reply != parsed.get("error"):
-                    parsed["partial_reply"] = reply
-                if parsed.get("ok"):
-                    parsed["ok"] = False
-                    parsed["error"] = run["error"]
-                return _carry_process_telemetry(parsed, run)
-            run.update(_raw_evidence(failed_output))
-        return run
-    return _carry_process_telemetry(
-        _parse_claude_stream(
-            run.get("reply", ""),
+    return _stream_outcome(
+        run,
+        functools.partial(
+            _parse_claude_stream,
             requested_model=model,
             requested_effort=effort,
             require_base_subscription=mode == "advisory",
         ),
-        run,
     )
 
 

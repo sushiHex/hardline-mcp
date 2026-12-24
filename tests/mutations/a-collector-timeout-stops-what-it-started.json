@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    run = _run_cmd(argv, timeout_s=timeout)\n",
+  "after": "    try:\n        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)\n        run = {\"ok\": done.returncode == 0, \"reply\": done.stdout, \"error\": done.stderr}\n    except (OSError, subprocess.TimeoutExpired):\n        run = {\"ok\": False, \"error\": f\"timeout after {timeout}s\"}\n",
+  "tests": [
+    "tests/test_adapters.py::test_a_collector_stopped_at_its_limit_takes_what_it_started_with_it"
+  ]
+}

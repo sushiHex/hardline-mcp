@@ -22,11 +22,6 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 def _params(db_path) -> StdioServerParameters:
     # A fresh server process pointed at an isolated shared db via HARDLINE_DB.
     return StdioServerParameters(

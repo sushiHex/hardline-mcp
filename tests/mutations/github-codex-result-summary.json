@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "        sandbox=sandbox,\n        context=context,\n    )\n    if attachment is not None:\n        result[\"github\"] = attachment[\"summary\"]",
-  "after": "        sandbox=sandbox,\n        context=context,\n    )\n    if attachment is not None:\n        pass",
+  "before": "        noted[\"github\"] = attachment[\"summary\"]\n",
+  "after": "        pass\n",
   "tests": [
     "tests/test_github_review.py::test_a_codex_reviewer_gets_the_evidence_on_stdin_and_no_web"
   ]

@@ -25,7 +25,7 @@ def test_reused_owner_pid_is_lost_without_affecting_new_instance(tmp_path, listi
         )
         conn.commit()
     rows = (
-        jobs.listing(db_path=db)
+        jobs.listing_with_counts(db_path=db)[0]
         if listing
         else [jobs.get(old, db_path=db), jobs.get(new, db_path=db)]
     )
@@ -144,7 +144,7 @@ def test_lost_resolution_only_updates_probed_identity(tmp_path, monkeypatch, lis
         return procid.DEAD
 
     monkeypatch.setattr(jobs, "instance_state", probe_and_replace)
-    row = jobs.listing(db_path=db)[0] if listing else jobs.get(job_id, db_path=db)
+    row = jobs.listing_with_counts(db_path=db)[0][0] if listing else jobs.get(job_id, db_path=db)
     assert row["state"] == jobs.QUEUED
     assert row["owner_key"] == "replacement"
 
@@ -519,13 +519,26 @@ def _without(column):
     return schema
 
 
+def _tables():
+    raw = sqlite3.connect(":memory:")
+    raw.executescript(mailbox._SCHEMA)
+    names = raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    raw.close()
+    return [name for (name,) in names]
+
+
 @pytest.mark.parametrize(
     "table, schema",
     [
         *((t, _without(c)) for t, columns in mailbox._ADDED_COLUMNS.items() for c in columns),
-        ("agent_sessions", mailbox._SCHEMA + "DROP TABLE agent_sessions;"),
+        *((t, mailbox._SCHEMA + f"DROP TABLE {t};") for t in _tables() if t != "messages"),
     ],
-    ids=[*(c for columns in mailbox._ADDED_COLUMNS.values() for c in columns), "no-table"],
+    ids=[
+        *(c for columns in mailbox._ADDED_COLUMNS.values() for c in columns),
+        *(f"no-{t}" for t in _tables() if t != "messages"),
+    ],
 )
 def test_one_connection_restores_whatever_a_rebuild_left_out(tmp_path, table, schema):
     db = tmp_path / "mb.db"
@@ -536,7 +549,7 @@ def test_one_connection_restores_whatever_a_rebuild_left_out(tmp_path, table, sc
     raw = sqlite3.connect(db)
     present = {row[1] for row in raw.execute(f"PRAGMA table_info({table})")}
     raw.close()
-    assert set(mailbox._ADDED_COLUMNS[table]) <= present
+    assert present and set(mailbox._ADDED_COLUMNS.get(table, ())) <= present
 
 
 def test_a_cached_process_survives_an_older_revisions_rebuild(tmp_path):
@@ -558,7 +571,7 @@ def test_a_store_initialization_cannot_repair_fails_where_it_is_opened(tmp_path,
     _rebuilt_by_an_older_revision(db)
     monkeypatch.setattr(mailbox, "_add_missing_columns", lambda conn: None)
 
-    with pytest.raises(sqlite3.OperationalError, match="still lacks a column"):
+    with pytest.raises(sqlite3.OperationalError, match="still lacks what it needs"):
         mailbox.send("a", "b", "c", db_path=db)
 
 

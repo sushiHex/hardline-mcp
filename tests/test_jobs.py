@@ -241,14 +241,14 @@ def test_cancel_loses_cleanly_when_the_job_finishes_mid_cancel(tmp_path, monkeyp
         lambda pid, expect_key=None: (killed.append(pid) or (True, None)),
     )
 
-    real_resolve = jobs._resolve_lost
+    real_read = jobs._resolved
 
-    def resolve_then_let_the_owner_win(conn, row, now_fn):
-        job = real_resolve(conn, row, now_fn)
+    def read_then_let_the_owner_win(*args):
+        job = real_read(*args)
         jobs.finish(job_id, result={"ok": True, "reply": "beat you"}, db_path=db)
         return job
 
-    monkeypatch.setattr(jobs, "_resolve_lost", resolve_then_let_the_owner_win)
+    monkeypatch.setattr(jobs, "_resolved", read_then_let_the_owner_win)
 
     out = jobs.request_cancel(job_id, db_path=db)
     assert out["ok"] is False
@@ -272,14 +272,14 @@ def test_cancel_kills_the_child_recorded_while_it_was_claiming(tmp_path, monkeyp
         "kill_process_tree",
         lambda pid, expect_key=None: (killed.append((pid, expect_key)) or (True, None)),
     )
-    real_resolve = jobs._resolve_lost
+    real_read = jobs._resolved
 
-    def resolve_then_hand_off_to_the_next_child(conn, row, now_fn):
-        job = real_resolve(conn, row, now_fn)
+    def read_then_hand_off_to_the_next_child(*args):
+        job = real_read(*args)
         jobs.set_child_pid(job_id, 202, started_key="agent-key", db_path=db)
         return job
 
-    monkeypatch.setattr(jobs, "_resolve_lost", resolve_then_hand_off_to_the_next_child)
+    monkeypatch.setattr(jobs, "_resolved", read_then_hand_off_to_the_next_child)
 
     out = jobs.request_cancel(job_id, db_path=db)
     assert out["ok"] is True
@@ -522,9 +522,9 @@ def test_listing_finds_an_orphan_even_when_filtering_on_lost(tmp_path):
         conn.commit()
 
     # No job_status() call first - the filter itself must resolve it.
-    found = jobs.listing(state=jobs.LOST, db_path=db)
+    found = jobs.listing_with_counts(state=jobs.LOST, db_path=db)[0]
     assert [j["job_id"] for j in found] == [job_id]
-    assert jobs.listing(active_only=True, db_path=db) == []
+    assert jobs.listing_with_counts(active_only=True, db_path=db)[0] == []
     assert jobs.counts(db_path=db) == {jobs.LOST: 1}
 
 
@@ -570,14 +570,14 @@ def test_sweep_probes_once_per_owner_and_starves_nobody(tmp_path, monkeypatch):
         lambda pid, key=None: (probed.append(pid), real_alive(pid, key))[1],
     )
 
-    lost = jobs.listing(state=jobs.LOST, limit=200, db_path=db)
+    lost = jobs.listing_with_counts(state=jobs.LOST, limit=200, db_path=db)[0]
     # Snapshot before any further call, since each listing sweeps again.
     probed_by_one_listing = sorted(probed)
 
     # Every orphan resolved, none starved by a scan bound.
     assert {j["job_id"] for j in lost} == set(orphans)
     # ...our own jobs untouched...
-    still_active = jobs.listing(active_only=True, limit=200, db_path=db)
+    still_active = jobs.listing_with_counts(active_only=True, limit=200, db_path=db)[0]
     assert {j["job_id"] for j in still_active} == set(mine)
     # ...and 45 active rows cost two probes, one per distinct owner.
     assert probed_by_one_listing == sorted({dead_pid, os.getpid()})
@@ -618,15 +618,15 @@ def test_listing_filters_and_is_newest_first(tmp_path):
         made.append(_create(db, agent="codex" if i % 2 else "claude", now_fn=clock))
         clock.tick(60)
 
-    newest_first = jobs.listing(db_path=db)
+    newest_first = jobs.listing_with_counts(db_path=db)[0]
     assert [j["job_id"] for j in newest_first] == list(reversed(made))
 
-    only_codex = jobs.listing(agent="codex", db_path=db)
+    only_codex = jobs.listing_with_counts(agent="codex", db_path=db)[0]
     assert {j["agent"] for j in only_codex} == {"codex"}
 
     _run_to_completion(db, made[0], {"ok": True, "reply": "x"})
-    assert len(jobs.listing(state=jobs.COMPLETED, db_path=db)) == 1
-    assert made[0] not in {j["job_id"] for j in jobs.listing(active_only=True, db_path=db)}
+    assert len(jobs.listing_with_counts(state=jobs.COMPLETED, db_path=db)[0]) == 1
+    assert made[0] not in {j["job_id"] for j in jobs.listing_with_counts(active_only=True, db_path=db)[0]}
 
 
 def test_listing_is_bounded_like_every_other_read(tmp_path, monkeypatch):
@@ -636,9 +636,9 @@ def test_listing_is_bounded_like_every_other_read(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "DEFAULT_JOB_LIMIT", 3)
     for _ in range(jobs.MAX_JOB_LIMIT + 10):
         _create(db)
-    assert len(jobs.listing(limit=10_000, db_path=db)) == jobs.MAX_JOB_LIMIT
-    assert len(jobs.listing(limit=-1, db_path=db)) == 1
-    assert len(jobs.listing(limit="junk", db_path=db)) == jobs.DEFAULT_JOB_LIMIT
+    assert len(jobs.listing_with_counts(limit=10_000, db_path=db)[0]) == jobs.MAX_JOB_LIMIT
+    assert len(jobs.listing_with_counts(limit=-1, db_path=db)[0]) == 1
+    assert len(jobs.listing_with_counts(limit="junk", db_path=db)[0]) == jobs.DEFAULT_JOB_LIMIT
 
 
 def test_counts_summarize_states(tmp_path):

@@ -76,8 +76,8 @@ NOTES = [
     "thread's running turn to end, which this report cannot see",
 ]
 
-# Each section's rows, read in the snapshot. None marks a table current code
-# creates on use and this store never had.
+# Each section's rows, read in the snapshot. None marks a table this store lacks:
+# an older revision built it, and no current server has opened it since.
 _READS = {
     "sessions": "SELECT pid, process_key, lane, host_pid, host_key, cwd, started_at"
     " FROM agent_sessions ORDER BY pid, seq",
@@ -103,7 +103,7 @@ _READS = {
     # Arrival times only, compared with each wake's last notice; never shown.
     "waiting": "SELECT recipient, created_at FROM messages WHERE acked_at IS NULL",
 }
-_CREATED_ON_USE = {
+_MAY_BE_ABSENT = {
     "pushes": "push_delivery",
     "routes": "codex_routes",
     "revisions": "process_revisions",
@@ -150,7 +150,7 @@ def _snapshot(db: Path) -> dict:
         tables = {r[0] for r in conn.execute(tables_sql)}
         read = {}
         for name, sql in _READS.items():
-            table = _CREATED_ON_USE.get(name)
+            table = _MAY_BE_ABSENT.get(name)
             if table and table not in tables:
                 read[name] = None
                 continue

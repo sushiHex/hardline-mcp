@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    except RuntimeError:  # at exit, which awaits running jobs, no pool takes work\n",
+  "after": "    except ZeroDivisionError:\n",
+  "tests": [
+    "tests/test_adapters.py::test_a_job_running_at_exit_still_gets_its_denials"
+  ]
+}

@@ -39,7 +39,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from .mailbox import _bounded, _connect, _default_now, _iso, _resolve_db
+from .mailbox import _bounded, _connect, _default_now, _iso
 from .procid import (
     DEAD,
     current_identity,
@@ -121,7 +121,6 @@ def create(
     now_fn: Callable[[], datetime] = _default_now,
 ) -> str:
     """Record a job as ``queued`` and return its id."""
-    db_path = _resolve_db(db_path)
     job_id = new_job_id()
     owner_pid, owner_key = current_identity()
     with closing(_connect(db_path)) as conn:
@@ -159,7 +158,6 @@ def mark_running(
     its subprocess anyway - the row said cancelled while the expensive work
     carried on, which is worse than not supporting cancel at all.
     """
-    db_path = _resolve_db(db_path)
     owner_pid, owner_key = current_identity()
     with closing(_connect(db_path)) as conn:
         with conn:
@@ -195,7 +193,6 @@ def set_child_pid(
     that has since been cancelled would hand a killer the identity of a
     process it was never entitled to signal.
     """
-    db_path = _resolve_db(db_path)
     owner_pid, owner_key = current_identity()
     with closing(_connect(db_path)) as conn:
         with conn:
@@ -231,7 +228,7 @@ def finish(
     ok = bool(result and result.get("ok"))
     stamp = _iso(now_fn())
     owner_pid, owner_key = current_identity()
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    with closing(_connect(db_path)) as conn:
         with conn:
             changed = conn.execute(
                 "UPDATE jobs SET state = CASE WHEN state = ? THEN state ELSE ? END,"
@@ -278,98 +275,61 @@ def finish(
     return True
 
 
-def _resolve_lost(conn, row, now_fn: Callable[[], datetime]) -> dict:
-    """Promote an active job whose owner is gone to ``lost``, persistently.
-
-    Written on read rather than by a sweeper: the process that would have
-    recorded it is precisely the one that died.
-    """
-    job = _row_to_dict(row)
-    if job["state"] not in ACTIVE_STATES:
-        return job
-    # instance_state, not pid_alive: an owner that merely could not be PROBED
-    # is not a dead owner. Declaring it lost writes a terminal state onto work
-    # that may still be running, and the session registry then reads that
-    # state as "nothing is coming back for this lane" and lets somebody claim
-    # it out from under a live consumer.
-    if instance_state(job["owner_pid"], job["owner_key"]) != DEAD:
-        return job
-    with conn:
-        cur = conn.execute(
-            "UPDATE jobs SET state = ?, error = ?, finished_at = COALESCE(finished_at, ?)"
-            " WHERE job_id = ? AND state IN (?, ?) AND owner_pid = ? AND owner_key IS ?",
-            (
-                LOST,
-                _OWNER_DIED,
-                _iso(now_fn()),
-                job["job_id"],
-                QUEUED,
-                RUNNING,
-                job["owner_pid"],
-                job["owner_key"],
-            ),
-        )
-    if cur.rowcount == 0:
-        # We lost the race: the owner committed a real terminal state between
-        # our liveness check and this write. Returning our in-memory verdict
-        # anyway would report `lost` for a job the store records as completed
-        # - the caller and the database disagreeing about the same job. Re-read
-        # and believe the row.
-        fresh = conn.execute(
-            "SELECT * FROM jobs WHERE job_id = ?", (job["job_id"],)
-        ).fetchone()
-        return _row_to_dict(fresh) if fresh is not None else job
-    job["state"] = LOST
-    job["error"] = _OWNER_DIED
-    return job
-
-
 def get(
     job_id: str,
     *,
     db_path: Optional[Path] = None,
     now_fn: Callable[[], datetime] = _default_now,
 ) -> Optional[dict]:
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-        if row is None:
-            return None
-        return _resolve_lost(conn, row, now_fn)
+        return _resolved(conn, job_id, now_fn)
 
 
 _OWNER_DIED = "owner process exited before recording a terminal state"
 
 
-def _sweep_lost(conn, now_fn: Callable[[], datetime]) -> None:
-    """Resolve orphaned jobs before anyone FILTERS on state.
+def _resolved(conn, job_id: str, now_fn: Callable[[], datetime]) -> Optional[dict]:
+    """One job, or None, once a dead owner's is recorded ``lost``. Read after the
+    sweep, so an owner that finished it in between is believed over the sweep."""
+    _sweep_lost(conn, now_fn, job_id)
+    row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    return None if row is None else _row_to_dict(row)
 
-    Lazy resolution on read is right for a single job, but it cannot be the
-    only mechanism for a query: ``state='lost'`` is applied by SQL, so an
-    orphaned row still recorded as ``running`` was excluded before the
-    liveness check could reclassify it — ``list_jobs(state="lost")`` could not
-    find the very jobs it exists to surface, and ``active_only`` returned rows
-    that were about to be reclassified. Resolve first, then filter.
+
+def _sweep_lost(conn, now_fn: Callable[[], datetime], job_id: Optional[str] = None) -> None:
+    """Promote active jobs whose owner is gone to ``lost``, persistently: every
+    job's, or only those of ``job_id``'s owner.
+
+    Written on read rather than by a sweeper: the process that would have
+    recorded it is precisely the one that died. And before anyone FILTERS on
+    state: ``state='lost'`` is applied by SQL, so an orphaned row still recorded
+    as ``running`` was excluded before a liveness check could reclassify it -
+    ``list_jobs(state="lost")`` could not find the very jobs it exists to
+    surface.
+
+    ``instance_state``, not ``pid_alive``: an owner that merely could not be
+    PROBED is not a dead owner. Declaring it lost writes a terminal state onto
+    work that may still be running, and the session registry then reads that
+    state as "nothing is coming back for this lane" and lets somebody claim it
+    out from under a live consumer.
 
     Driven by distinct OWNERS, not by rows. Liveness is a property of the
     owning process, so probing per row asked the OS the same question once per
     job: with several hundred active rows across ~26 servers, a single listing
     meant tens of thousands of identical probes and a separate committed
     transaction per dead row. There are only ever a handful of distinct
-    owners, so this is a handful of probes and one UPDATE per dead one.
-
-    It also removes the need to bound the scan at all, and with it the
-    starvation that bound caused: any row cap has an order, and whichever end
-    it favours, the rows at the other end can be starved indefinitely by
-    enough long-running jobs at the favoured end.
+    owners, so this is a handful of probes and one UPDATE per dead one, and no
+    cap on the scan is needed that could starve the rows past it.
     """
     marks = ", ".join("?" for _ in ACTIVE_STATES)
     active = tuple(sorted(ACTIVE_STATES))
+    # Added only when asked for: "? IS NULL OR job_id = ?" hides the id's index.
+    one, asked = (" AND job_id = ?", (job_id,)) if job_id is not None else ("", ())
     owners = [
         (row[0], row[1])
         for row in conn.execute(
-            f"SELECT DISTINCT owner_pid, owner_key FROM jobs WHERE state IN ({marks})",
-            active,
+            f"SELECT DISTINCT owner_pid, owner_key FROM jobs WHERE state IN ({marks}){one}",
+            (*active, *asked),
         ).fetchall()
     ]
     dead = [(pid, key) for pid, key in owners if instance_state(pid, key) == DEAD]
@@ -383,71 +343,6 @@ def _sweep_lost(conn, now_fn: Callable[[], datetime]) -> None:
                 f" WHERE owner_pid = ? AND owner_key IS ? AND state IN ({marks})",
                 (LOST, _OWNER_DIED, _iso(now_fn()), pid, key, *active),
             )
-
-
-def listing(
-    *,
-    state: Optional[str] = None,
-    agent: Optional[str] = None,
-    requester: Optional[str] = None,
-    active_only: bool = False,
-    limit: int = DEFAULT_JOB_LIMIT,
-    db_path: Optional[Path] = None,
-    now_fn: Callable[[], datetime] = _default_now,
-) -> list[dict]:
-    """Jobs newest-first. Bounded like every other read in this package."""
-    db_path = _resolve_db(db_path)
-    with closing(_connect(db_path)) as conn:
-        _sweep_lost(conn, now_fn)
-        rows = _query(
-            conn,
-            state=state,
-            agent=agent,
-            requester=requester,
-            active_only=active_only,
-            limit=limit,
-        )
-        return [_row_to_dict(r) for r in rows]
-
-
-def _query(
-    conn,
-    *,
-    state: Optional[str],
-    agent: Optional[str],
-    requester: Optional[str],
-    active_only: bool,
-    limit: int,
-):
-    """The filtered SELECT, shared so listing and listing_with_counts cannot
-    drift apart. Assumes the caller has already swept."""
-    limit = _bounded(limit, DEFAULT_JOB_LIMIT, MAX_JOB_LIMIT)
-
-    where: list[str] = []
-    params: list = []
-    if state:
-        where.append("state = ?")
-        params.append(state)
-    if agent:
-        where.append("agent = ?")
-        params.append(agent)
-    if requester:
-        where.append("requester = ?")
-        params.append(requester)
-    if active_only:
-        marks = ", ".join("?" for _ in ACTIVE_STATES)
-        where.append(f"state IN ({marks})")
-        params.extend(sorted(ACTIVE_STATES))
-
-    # Pick the page by rowid first, then read only those rows: ordering whole
-    # rows would read every stored request and result just to sort them.
-    order = " ORDER BY created_at DESC, rowid DESC"
-    sql = "SELECT rowid FROM jobs"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql = f"SELECT * FROM jobs WHERE rowid IN ({sql}{order} LIMIT ?){order}"
-    params.append(limit)
-    return conn.execute(sql, tuple(params)).fetchall()
 
 
 def kill_process_tree(
@@ -520,12 +415,10 @@ def request_cancel(
     which is the case that matters, since the dispatcher is often not the one
     watching it run.
     """
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-        if row is None:
+        job = _resolved(conn, job_id, now_fn)
+        if job is None:
             return {"ok": False, "error": f"no job {job_id!r}"}
-        job = _resolve_lost(conn, row, now_fn)
         if job["state"] in TERMINAL_STATES:
             return {
                 "ok": False,
@@ -631,13 +524,26 @@ def listing_with_counts(
 ) -> tuple[list[dict], dict]:
     """One sweep, then both the page and the summary.
 
-    Calling ``listing()`` and ``counts()`` separately swept twice per request.
-    Each sweep is a liveness probe per active row, and every dead one it finds
+    Two calls swept twice per request. Each sweep is a liveness probe per active row, and every dead one it finds
     commits its own transaction - so a single listing across ~26 concurrent
     server processes could mean tens of thousands of OS probes and a burst of
     serialized WAL writers contending with real mailbox reads.
     """
-    db_path = _resolve_db(db_path)
+    where: list[str] = []
+    params: list = []
+    for column, value in (("state", state), ("agent", agent), ("requester", requester)):
+        if value:
+            where.append(f"{column} = ?")
+            params.append(value)
+    if active_only:
+        marks = ", ".join("?" for _ in ACTIVE_STATES)
+        where.append(f"state IN ({marks})")
+        params.extend(sorted(ACTIVE_STATES))
+    # Pick the page by rowid first, then read only those rows: ordering whole
+    # rows would read every stored request and result just to sort them.
+    order = " ORDER BY created_at DESC, rowid DESC"
+    page = "SELECT rowid FROM jobs" + (" WHERE " + " AND ".join(where) if where else "") + order
+    params.append(_bounded(limit, DEFAULT_JOB_LIMIT, MAX_JOB_LIMIT))
     with closing(_connect(db_path)) as conn:
         _sweep_lost(conn, now_fn)
         # One read transaction across BOTH statements. In autocommit mode
@@ -647,14 +553,9 @@ def listing_with_counts(
         # not give a shared snapshot; a transaction does.
         conn.execute("BEGIN")
         try:
-            rows = _query(
-                conn,
-                state=state,
-                agent=agent,
-                requester=requester,
-                active_only=active_only,
-                limit=limit,
-            )
+            rows = conn.execute(
+                f"SELECT * FROM jobs WHERE rowid IN ({page} LIMIT ?){order}", params
+            ).fetchall()
             summary = conn.execute(
                 "SELECT state, COUNT(*) FROM jobs GROUP BY state"
             ).fetchall()
@@ -670,11 +571,10 @@ def counts(
 ) -> dict:
     """How many jobs in each state — a one-call health read.
 
-    Sweeps first for the same reason ``listing`` does: a summary that counts
+    Sweeps first for the same reason a listing does: a summary that counts
     an orphaned job as ``running`` forever, while the listing beside it shows
     the same job as ``lost``, is worse than no summary.
     """
-    db_path = _resolve_db(db_path)
     with closing(_connect(db_path)) as conn:
         _sweep_lost(conn, now_fn)
         rows = conn.execute(

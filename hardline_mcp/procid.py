@@ -28,6 +28,7 @@ _MACOS = sys.platform == "darwin"  # module-level, so tests need not patch sys
 
 _SYNCHRONIZE = 0x00100000
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_PROCESS_NAME_NATIVE = 1
 _WAIT_TIMEOUT = 0x00000102
 _WAIT_OBJECT_0 = 0x00000000
 # Why an OpenProcess failed. Without these the two cases that matter - "no such
@@ -95,10 +96,6 @@ def _kernel32():
         ctypes.POINTER(wintypes.DWORD),
     )
     k.QueryFullProcessImageNameW.restype = wintypes.BOOL
-    k.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
-    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    k.Process32First.restype = wintypes.BOOL
-    k.Process32Next.restype = wintypes.BOOL
     _kernel32_cache.append(k)
     return k
 
@@ -397,10 +394,17 @@ def image_name(pid: int) -> Optional[str]:
             if not handle:
                 return None
             try:
+                # The native form still names an exited process a handle keeps.
+                # Only a definite exit: one that may be queried but not waited
+                # on is UNKNOWN there, and keeps its name.
+                if _pid_state(pid) == DEAD:
+                    return None
                 size = wintypes.DWORD(1024)
                 buf = ctypes.create_unicode_buffer(size.value)
+                # Native: a drive-letter path waits on the mount manager, tens of
+                # milliseconds a call, and only the file name is used.
                 if not kernel32.QueryFullProcessImageNameW(
-                    handle, 0, buf, ctypes.byref(size)
+                    handle, _PROCESS_NAME_NATIVE, buf, ctypes.byref(size)
                 ):
                     return None
                 return os.path.basename(buf.value)
@@ -429,43 +433,40 @@ def parent_pid_of(pid: int) -> Optional[int]:
 
 
 def _windows_parent(pid: int) -> Optional[int]:
-    """Parent pid via a toolhelp snapshot - the dependency-free way to ask."""
+    """Parent pid, asked of the process itself, as CPython's ``os.getppid`` asks.
+    A toolhelp snapshot lists every process to find one: about 50 ms on a
+    machine running a thousand, several times a walk."""
     import ctypes
     from ctypes import wintypes
 
-    class _ENTRY(ctypes.Structure):
+    class _BasicInformation(ctypes.Structure):  # PROCESS_BASIC_INFORMATION
         _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", ctypes.c_char * 260),
+            ("ExitStatus", ctypes.c_long),
+            ("PebBaseAddress", ctypes.c_void_p),
+            ("AffinityMask", ctypes.c_size_t),
+            ("BasePriority", ctypes.c_long),
+            ("UniqueProcessId", ctypes.c_size_t),
+            ("InheritedFromUniqueProcessId", ctypes.c_size_t),
         ]
 
     kernel32 = _kernel32()
     if kernel32 is None:
         return None
-    snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
-    # HANDLE comes back unsigned, so INVALID_HANDLE_VALUE is 2**64-1, never -1.
-    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
         return None
     try:
-        entry = _ENTRY()
-        entry.dwSize = ctypes.sizeof(_ENTRY)
-        if not kernel32.Process32First(snapshot, ctypes.byref(entry)):
+        query = ctypes.WinDLL("ntdll").NtQueryInformationProcess  # type: ignore[attr-defined]
+        query.argtypes = (
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.c_void_p,
+        )
+        query.restype = ctypes.c_long  # NTSTATUS: negative is a failure
+        info = _BasicInformation()
+        if query(handle, 0, ctypes.byref(info), ctypes.sizeof(info), None) < 0:
             return None
-        while True:
-            if entry.th32ProcessID == pid:
-                return int(entry.th32ParentProcessID)
-            if not kernel32.Process32Next(snapshot, ctypes.byref(entry)):
-                return None
+        return int(info.InheritedFromUniqueProcessId)
     finally:
-        kernel32.CloseHandle(snapshot)
+        kernel32.CloseHandle(handle)
 
 
 class Ancestor(NamedTuple):
@@ -537,36 +538,8 @@ def ancestry_snapshot(
     return ancestors
 
 
-def ancestry(pid: Optional[int] = None, depth: int = 4) -> list[str]:
-    """Image names walking up from ``pid``, nearest ancestor first."""
-    return [
-        ancestor.image for ancestor in ancestry_snapshot(pid, depth) if ancestor.image
-    ]
-
-
-def session_token(pid: int) -> Optional[str]:
-    """A short, stable identifier for the process INSTANCE at ``pid``.
-
-    Pairs the pid with its creation time before hashing, so a reused pid does
-    not inherit the previous process's identifier. Eight hex characters, to
-    match the shape of the session-id prefix Claude Code supplies.
-    """
-    return identity_token(pid, process_key(pid))
-
-
 def identity_token(pid: int, key: Optional[str]) -> Optional[str]:
     """Derive a lane token from an already captured process identity."""
     if not pid or pid <= 0 or key is None:
         return None
     return hashlib.sha256(f"{pid}:{key}".encode()).hexdigest()[:8]
-
-
-def instance_alive(pid: Optional[int], expect_key: Optional[str]) -> bool:
-    """Boolean form of ``instance_state``: anything but DEAD counts as alive.
-
-    Optimistic by design, and the direction matters. A live process wrongly
-    called dead loses its lane to somebody else; a dead one wrongly called
-    live is reported as a destination until the next read. Only the first
-    destroys anything.
-    """
-    return instance_state(pid, expect_key) != DEAD

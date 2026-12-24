@@ -9,7 +9,7 @@ PR. So every route gets a test that the evidence request arrives.
 import pytest
 
 from hardline_mcp import server
-from test_server import _enable_quota_decision, _immediate_submit
+from test_server import _enable_quota_decision, async_store  # noqa: F401 - fixture
 
 GITHUB = {"github": "octo/repo#7", "github_exclude": ["*.lock"]}
 
@@ -20,12 +20,6 @@ def _recorder(calls, reply="reviewed"):
         return {"ok": True, "reply": reply}
 
     return ask
-
-
-@pytest.fixture
-def async_store(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
 
 
 @pytest.mark.anyio

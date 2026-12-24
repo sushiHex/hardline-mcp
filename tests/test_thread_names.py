@@ -6,8 +6,6 @@ successor. A live foreign process is a real child.
 """
 
 import sqlite3
-import subprocess
-import sys
 import threading
 from contextlib import closing
 from types import SimpleNamespace
@@ -18,11 +16,6 @@ from hardline_mcp import adapters, bindings, codex_queue, jobs, mailbox, procid,
 from test_codex_queue import OTHER, THREAD, TURN, meta
 
 GONE = 0x7FFFFFFE  # well-formed and reliably absent: a dead previous server
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 
 @pytest.fixture
@@ -44,17 +37,6 @@ def wake(store):
     return w
 
 
-@pytest.fixture
-def live():
-    """A live foreign process: (pid, key)."""
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
-    )
-    yield proc.pid, procid.process_key(proc.pid)
-    proc.kill()
-    proc.wait()
-
-
 def ctx_of(data):
     """A tool Context whose request's ``_meta`` is ``data``."""
     return SimpleNamespace(
@@ -69,7 +51,6 @@ def ctx(thread=THREAD, source="user"):
 
 def bind(db, lane, seq, *, pid=GONE, key="gone", thread=THREAD):
     with closing(sqlite3.connect(db)) as raw, raw:
-        bindings.ensure(raw)
         raw.execute(
             "INSERT OR REPLACE INTO thread_names (lane, thread, seq, pid, process_key, bound_at)"
             " VALUES (?, ?, ?, ?, ?, 't')",
@@ -79,10 +60,7 @@ def bind(db, lane, seq, *, pid=GONE, key="gone", thread=THREAD):
 
 def rows(db) -> dict:
     with closing(sqlite3.connect(db)) as raw:
-        try:
-            got = raw.execute("SELECT lane, thread, seq, pid, process_key FROM thread_names")
-        except sqlite3.OperationalError:
-            return {}
+        got = raw.execute("SELECT lane, thread, seq, pid, process_key FROM thread_names")
         return {r[0]: r[1:] for r in got}
 
 
@@ -517,13 +495,6 @@ def test_a_dead_launching_host_restores_nothing(wake, store, monkeypatch):
     server._restore_pending()
     assert adapters.claimed_lanes() == ()
     assert server._restoration["policy"] == "launching host exited"
-
-
-def test_a_store_without_the_table_says_so(wake, store):
-    with closing(sqlite3.connect(store)) as raw, raw:
-        raw.execute("DROP TABLE IF EXISTS thread_names")
-    server._restore_pending()
-    assert server._restoration["policy"] == "no binding table"
 
 
 class _WatchedLock:
