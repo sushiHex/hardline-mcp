@@ -1631,6 +1631,27 @@ async def test_server_info_reports_version_limits_and_timeouts(monkeypatch, tmp_
     assert got["quota_routing"]["claude_weekly_reserve_percent"] == 7
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["checkout", "linked-worktree"])
+@pytest.mark.parametrize("packed", [False, True], ids=["loose", "packed"])
+def test_the_revision_is_read_from_any_checkout(monkeypatch, tmp_path, linked, packed):
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path / "main"), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            check=True, capture_output=True, encoding="utf-8",
+        ).stdout.strip()
+
+    (tmp_path / "main").mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "one")
+    git("worktree", "add", "-q", "-b", "side", str(tmp_path / "side"))
+    git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "two")
+    if packed:
+        git("pack-refs", "--all")
+    name = "side" if linked else "main"
+    monkeypatch.setattr(server, "_GIT", tmp_path / name / ".git")
+    assert server._read_head() == (f"refs/heads/{name}", git("rev-parse", name)[:12])
+
+
 @pytest.fixture
 def checkout(monkeypatch):
     """This process spawned on main at "aaa111"; the checkout says whatever is set."""
