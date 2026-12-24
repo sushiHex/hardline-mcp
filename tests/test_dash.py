@@ -1,6 +1,7 @@
 """The live dashboard: what it shows, what it must never show, and who may ask."""
 
 import json
+import re
 import sqlite3
 import threading
 import urllib.error
@@ -264,6 +265,21 @@ def test_the_span_follows_the_request(tmp_path):
     # A call two hours old is on the six-hour board and nowhere in the last hour.
     assert ("claude:old" in {l["from"] for l in six["links"]}, "claude:old" in {l["from"] for l in hour["links"]}) == (True, False)
     assert sum(six["traffic"]) == sum(hour["traffic"]) + 1
+
+
+def test_a_heading_colours_its_own_icon_not_the_badges_in_it():
+    """Badges sit inside headings, and ``h2 .ic`` turned their white icons grey."""
+    page = dash.PAGE.read_text(encoding="utf-8")
+    owners = re.findall(r"^([^{\n]+?)\s*\.ic \{[^}]*(?<![-\w])color:", page, re.M)
+    assert owners and [o for o in owners if not o.endswith(">")] == []
+
+
+def test_a_gradient_is_measured_in_the_drawing_s_units():
+    """The default unit is the shape's own box, and a level line's box has no
+    height: the key's two-way line was never drawn."""
+    page = dash.PAGE.read_text(encoding="utf-8")
+    gradients = re.findall(r"<linearGradient[^>]*>", page)
+    assert gradients and [g for g in gradients if 'gradientUnits="userSpaceOnUse"' not in g] == []
 
 
 def test_a_request_names_one_known_span():
