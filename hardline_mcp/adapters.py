@@ -403,8 +403,15 @@ def _resolve(path: Path) -> Path:
     """``path`` resolved, as Codex can be given it. Python leaves Windows' ``\\\\?\\``
     prefix on a file that comes or goes meanwhile, as SQLite's -wal does, and
     the ``?`` in it refused the call. It stays on a name that means another
-    file without it (one ending in a dot), which must be refused."""
+    file without it (one ending in a dot), which must be refused.
+
+    A file deleted meanwhile resolves to where Windows keeps it until its last
+    handle closes, and MXC will not start over a denial there. Its own name, in
+    its resolved folder, is what the next -wal will have. Not a link's: its
+    target is another name, now unknown, so that is still refused."""
     real = str(path.resolve())
+    if "\\$Extend\\$Deleted" in real and not path.is_symlink():
+        return _resolve(path.parent) / path.name
     plain = re.sub(r"^\\\\\?\\(UNC\\|(?=[A-Za-z]:))", lambda m: r"\\" if m[1] else "", real)
     return Path(plain if ntpath.abspath(plain) == plain else real)
 

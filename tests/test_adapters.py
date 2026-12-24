@@ -853,6 +853,20 @@ def test_a_file_that_comes_or_goes_while_resolved_is_named_plainly(monkeypatch, 
     assert adapters._resolved([adapters.Path("mb.db-wal")]) == [adapters.Path(given)]
 
 
+@pytest.mark.parametrize("link", [False, True], ids=["file", "link"])
+def test_a_file_deleted_while_resolved_keeps_its_own_name(monkeypatch, tmp_path, link):
+    """MXC cannot start over a denial of $Extend\\$Deleted. A link's target is
+    another name, lost with it, so that call is still refused."""
+    deleted, real = "\\\\?\\C:\\$Extend\\$Deleted\\0012", adapters.Path.resolve
+    monkeypatch.setattr(
+        adapters.Path, "resolve",
+        lambda self: adapters.Path(deleted) if self.name == "mb.db-wal" else real(self),
+    )
+    monkeypatch.setattr(adapters.Path, "is_symlink", lambda self: link)
+    expected = adapters.Path(deleted[4:]) if link else real(tmp_path) / "mb.db-wal"
+    assert adapters._resolved([tmp_path / "mb.db-wal"]) == [expected]
+
+
 def test_a_job_running_at_exit_still_gets_its_denials(monkeypatch, windows, secret_home):
     """The exit awaits a running job, which may only now reach its sandbox,
     after the interpreter has stopped every pool from taking work."""

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    if \"\\\\$Extend\\\\$Deleted\" in real and not path.is_symlink():\n",
+  "after": "    if False:\n",
+  "tests": [
+    "tests/test_adapters.py::test_a_file_deleted_while_resolved_keeps_its_own_name[file]"
+  ]
+}
