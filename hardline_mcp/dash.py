@@ -148,7 +148,7 @@ def _snapshot(db: Path, since: str) -> dict:
             "jobs": _rows(
                 conn,
                 "SELECT job_id, agent, requester, label, state, owner_pid, owner_key, child_pid,"
-                " created_at, started_at, finished_at FROM jobs"
+                " child_key, created_at, started_at, finished_at FROM jobs"
                 f" WHERE state IN ({marks}) OR finished_at >= ?"
                 " ORDER BY created_at DESC LIMIT ?",
                 (*sorted(ACTIVE_STATES), since, JOBS_SHOWN),
@@ -175,14 +175,16 @@ def state(
     unread = {r["recipient"]: r for r in read["unread"] or []}
 
     # A session whose process, or whose host, is the CLI a job spawned is an on-demand worker,
-    # not a session someone is sitting in.
-    spawned = {r["child_pid"] for r in read["jobs"] or [] if r["child_pid"]}
+    # not a session someone is sitting in. Matched with its creation key: a lost job keeps its
+    # child's pid, which a session started since may have been given. Without a key, no match.
+    spawned = {(r["child_pid"], r["child_key"]) for r in read["jobs"] or [] if r["child_key"]}
     held: dict = {}  # lane -> the best liveness any holder shows
     for row in read["sessions"] or []:
         verdict = _state(row, seen)  # the server and the host it is bound to, as sessions judges
         if verdict == DEAD:
             continue
-        temp = row["pid"] in spawned or row["host_pid"] in spawned
+        server, host = (row["pid"], row["process_key"]), (row["host_pid"], row["host_key"])
+        temp = server in spawned or host in spawned
         lane = held.setdefault(
             row["lane"],
             {"lane": row["lane"], "agent": row["agent"], "liveness": verdict, "temp": temp, "since": row["started_at"]},

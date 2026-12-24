@@ -9,6 +9,7 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from xml.etree import ElementTree
 
 import anyio
@@ -332,6 +333,29 @@ def test_the_task_is_offered_again_every_minute_and_never_twice():
     assert found["ExecutionTimeLimit"] == "PT0S"  # the default ends it after three days
     assert found["UserId"] == "PC\\a&b"
     assert found["Arguments"] == "-m hardline_mcp.cli bridge --port 9"
+
+
+def test_install_quotes_apostrophes_in_the_helper_path(monkeypatch, capsys):
+    """Run as Windows everywhere: CI checks the mutations on Linux."""
+    helper = r"C:\Users\O'Neil\My Tools\hardline-mcp.exe"
+    monkeypatch.setattr(bridge, "sys", SimpleNamespace(platform="win32", executable=sys.executable))
+    monkeypatch.setattr(bridge, "_schtasks", lambda: "schtasks.exe")
+    monkeypatch.setattr(bridge, "_run_task", lambda: None)
+    monkeypatch.setattr(bridge.shutil, "which", lambda name: helper)
+    monkeypatch.setattr(subprocess, "run", lambda argv: subprocess.CompletedProcess(argv, 0))
+    monkeypatch.setenv("USERDOMAIN", "PC")
+    monkeypatch.setenv("USERNAME", "tester")
+
+    assert bridge.install(8766) == 0
+    settings = capsys.readouterr().out.split("\n\n")[1]
+    assert settings.splitlines()[1] == (
+        r'''http_headers_helper = "\"C:\\Users\\O'Neil\\My Tools\\hardline-mcp.exe\" bridge --headers --port 8766"'''
+    )
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        return
+    assert tomllib.loads(settings)["http_headers_helper"] == f'"{helper}" bridge --headers --port 8766'
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the refusal is for other systems")

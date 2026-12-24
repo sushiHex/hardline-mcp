@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "f\"http_headers_helper = {json.dumps(command, ensure_ascii=False)}\\n\\n\"",
+  "after": "f\"http_headers_helper = '{command}'\\n\\n\"",
+  "tests": [
+    "tests/test_bridge.py::test_install_quotes_apostrophes_in_the_helper_path"
+  ]
+}
