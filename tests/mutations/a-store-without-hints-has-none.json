@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/hints.py",
+  "before": "        if \"no such table\" in str(exc):  #",
+  "after": "        if False:  #",
+  "tests": [
+    "tests/test_hints.py::test_a_store_without_the_table_has_no_hints"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "            file = (db, found.st_dev, found.st_ino)\n",
+  "after": "            file = ()\n",
+  "tests": [
+    "tests/test_mailbox.py::test_a_wake_read_follows_the_path_to_another_store"
+  ]
+}

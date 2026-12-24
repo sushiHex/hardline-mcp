@@ -271,7 +271,9 @@ Python's legacy isolation opens a transaction only on DML, so a bare `with
 conn:` leaves the SELECT outside it and two pollers both return the same batch.
 `BEGIN DEFERRED` is not enough under WAL. But look *before* reserving the
 writer: taking it to discover there is nothing to do serializes every idle poll
-against every real writer.
+against every real writer. The wake polls share one kept read-only connection
+(`mailbox._read_kept`), so on Windows a store cannot be deleted or replaced while
+any server runs.
 
 **Shell.** No heredocs — quoting breaks. Use `git commit -F <file>`, and write
 files with the Write tool rather than `echo >` or `python -c`.

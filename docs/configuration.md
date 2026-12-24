@@ -17,6 +17,12 @@ session learns that newer code is waiting without being asked.
 
 ## Mailbox and CLI paths
 
+Every server keeps the store open while it runs. Stop them all before moving,
+replacing or deleting it; Windows refuses until then. Move or delete
+`mailbox.db-wal` together with `mailbox.db`: it can hold the newest mail, even
+after every server has stopped. To copy a store in use, run
+`VACUUM INTO 'copy.db'` in SQLite, or `.backup copy.db` in its shell.
+
 | Variable | Default / purpose |
 | --- | --- |
 | `HARDLINE_DB` | `~/.cache/hardline-mcp/mailbox.db`; clients must use the same file to exchange messages. |

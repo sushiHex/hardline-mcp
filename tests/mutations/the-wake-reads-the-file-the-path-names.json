@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "            if _kept is not None and _kept[0] != file:\n",
+  "after": "            if _kept is not None and _kept[0][0] != db:\n",
+  "tests": [
+    "tests/test_mailbox.py::test_a_wake_read_follows_the_path_to_a_replaced_file"
+  ]
+}

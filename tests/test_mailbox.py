@@ -1,5 +1,7 @@
 """Tests for hardline_mcp.mailbox — real temp-dir SQLite (concurrency is the point)."""
 
+import os
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -686,3 +688,95 @@ def test_concurrent_writers_do_not_lose_or_duplicate(tmp_path):
     assert len(set(ids)) == len(ids)  # nothing duplicated
     bodies = {r[1] for r in rows}
     assert len(bodies) == n_threads * per_thread  # every distinct message present
+
+
+# ── the kept read-only connection ───────────────────────────────────────────
+
+LANE = "claude:fonts.1a2b3c4d"
+
+
+@pytest.fixture
+def kept(tmp_path, monkeypatch):
+    """The unread ids at LANE as the wake loops read them, or why they could not."""
+    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+
+    def ids():
+        try:
+            return [r["id"] for r in mailbox._read_kept(
+                "SELECT id FROM messages WHERE recipient = ? AND acked_at IS NULL ORDER BY id", (LANE,)
+            )]
+        except (sqlite3.Error, OSError) as exc:
+            return type(exc).__name__
+
+    return ids
+
+
+def test_wake_reads_share_one_connection_and_see_every_commit(kept, monkeypatch):
+    first = mailbox.send("codex", LANE, "one")["message_id"]
+    opened, connect = [], sqlite3.connect
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda db, *a, **kw: opened.append(str(db)) or connect(db, *a, **kw)
+    )
+    assert kept() == [first]
+    second = mailbox.send("codex", LANE, "two")["message_id"]
+    assert kept() == [first, second]
+    mailbox.ack(first, owned=LANE)
+    assert kept() == [second]
+    assert len([db for db in opened if "mode=ro" in db]) == 1
+
+
+def test_a_wake_read_holds_up_no_checkpoint(kept, tmp_path):
+    first = mailbox.send("codex", LANE, "one")["message_id"]
+    assert kept() == [first]
+    mailbox.send("codex", LANE, "two")
+    conn = sqlite3.connect(tmp_path / "mb.db", timeout=1)
+    busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    conn.close()
+    assert busy == 0
+
+
+def test_a_wake_read_follows_the_path_to_another_store(kept, tmp_path, monkeypatch):
+    mailbox.send("codex", LANE, "one")
+    for body in ("two", "three"):
+        mailbox.send("codex", LANE, body, db_path=tmp_path / "other.db")
+    assert len(kept()) == 1
+    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "other.db"))
+    assert len(kept()) == 2
+
+
+def test_a_wake_read_of_a_missing_store_is_an_error_and_creates_nothing(kept, tmp_path):
+    assert kept() == "FileNotFoundError", "not an empty inbox"
+    assert not (tmp_path / "mb.db").exists()
+
+
+def test_a_store_that_vanishes_as_a_wake_opens_it_is_not_created(kept, tmp_path, monkeypatch):
+    mailbox.send("codex", LANE, "one")
+    connect = sqlite3.connect
+
+    def vanished(*args, **kwargs):
+        (tmp_path / "mb.db").unlink(missing_ok=True)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", vanished)
+    assert kept() == "OperationalError", "not an empty inbox"
+    assert not (tmp_path / "mb.db").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace an open file")
+def test_a_wake_read_follows_the_path_to_a_replaced_file(kept, tmp_path):
+    mailbox.send("codex", LANE, "one")
+    assert len(kept()) == 1
+    for body in ("two", "three"):
+        mailbox.send("codex", LANE, body, db_path=tmp_path / "new.db")
+    for suffix in ("-wal", "-shm"):
+        (tmp_path / f"mb.db{suffix}").unlink(missing_ok=True)
+    os.replace(tmp_path / "new.db", tmp_path / "mb.db")
+    assert len(kept()) == 2
+
+
+def test_a_wake_read_that_failed_opens_the_store_again(kept):
+    first = mailbox.send("codex", LANE, "one")["message_id"]
+    assert kept() == [first]
+    mailbox._kept[1].close()  # broken, however it came to be
+    assert kept() == "ProgrammingError"
+    assert kept() == [first]
