@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "CREATE INDEX IF NOT EXISTS messages_heard_idx ON messages (recipient, created_at);\n",
+  "after": "",
+  "tests": [
+    "tests/test_dash.py::test_no_refresh_walks_the_whole_mail_table"
+  ]
+}
