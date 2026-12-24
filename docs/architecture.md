@@ -305,6 +305,16 @@ Building it then needs, proven in wire-level tests (Astra): registration
 complete before the first call can dispatch work; subagent dispatch;
 overlapping servers and retries; refusal of a conflicting thread.
 
+**The first event has happened (read 2026-12-23).** Three job notices (one from
+2026-11-02, two from 2026-11-18) are unread on parent-derived `codex:` lanes
+nobody holds, and the servers that owned those jobs are dead. They are the small
+part: 121 unread messages sit on 52 such lanes. For 117 of them, exactly one
+top-level Codex thread in that folder started before the message and was still
+active after it, so the conversation most likely went on under a new lane
+(matched by folder and time, not proven for each message). Claimed names do come
+back (#100), but most of these sessions never claimed one. What to build is open
+again; #145 proposes the thread id as the address.
+
 The narrower piece that needs no format change, registering a parent-derived
 lane at its first call rather than at startup (#109), was reviewed the same
 day and not built: it widens the absence gap, lets POSIX siblings take a

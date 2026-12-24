@@ -97,8 +97,10 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
 - `report.py` audits a store read-only (`mode=ro`, one snapshot, never
   `mailbox._connect`): which revisions the registered servers run (recorded
   in `process_revisions`, keyed by process identity), whether the legacy
-  `sessions` table still has live writers, and who acked each job notice
-  against who dispatched the job. Evidence, not verdicts: see
+  `sessions` table still has live writers, who acked each job notice
+  against who dispatched the job, records still acting on a bare pid, unread
+  mail by lane, which way each Codex wake routed its notices, and live servers
+  whose wake has stalled. Evidence, not verdicts: see
   `docs/architecture.md`, "Who acked a message".
 
 Design rationale is in `docs/architecture.md`. The tool contracts are in
@@ -118,8 +120,8 @@ against the same store simultaneously and indefinitely, and nothing restarts
 them together. A schema change is a change to a store that older code is still
 reading and writing.
 
-**The store is real.** It holds hundreds of live messages and a jobs table. It
-is not a scratch database.
+**The store is real.** It holds over 12,000 messages, hundreds of them unread,
+and over 2,000 jobs. It is not a scratch database.
 
 ## Three rules the code follows
 
@@ -160,6 +162,9 @@ are opt-in (`HARDLINE_LIVE_TESTS=1`, `HARDLINE_TEST_SPAWN=1`).
 `test_live_watch.py` exercises real Claude Monitor and Codex app-server wake
 with isolated mailboxes; opt in with `HARDLINE_LIVE_WATCH=1`. It requires
 `.[codex-watch]` for the Codex case and consumes plan tokens.
+`test_live_sandbox.py` checks hardline's read-only pin under Codex's own
+sandbox with dummy secrets; opt in with `HARDLINE_LIVE_SANDBOX=1`. It needs
+`codex` but no login or model turn, and CI runs it on Linux and macOS.
 
 ### Inbox signals in a Claude session
 
@@ -192,7 +197,7 @@ ceremony. **A test that passes against a deliberately broken implementation is
 not coverage, and it reads exactly like a real pass.**
 
 The method: revert the fix to the original defect, and assert the test that
-claims to cover it FAILS. The committed catalog holds over 300. In the
+claims to cover it FAILS. The committed catalog holds over 800. In the
 first 75, several rounds each produced two or three tests that survived — every
 one of them a test that looked correct and proved nothing:
 

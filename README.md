@@ -166,7 +166,8 @@ A running session is woken when its lanes get mail; the agent then calls
   preview but needs the development-channels flag. A Monitor you arm is the
   last resort.
 - **Codex:** woken through `codex queue` once its top-level thread has made a
-  Hardline call.
+  Hardline call, or from its first turn with a `SessionStart` hook. A busy
+  turn that called Hardline gets the notice steered into it instead.
 
 `list_agents().you` reports the `transport` in use and whether wakes are being
 receipted (`delivery`). Allowlist `inbox` and `ack` so a woken turn does not
@@ -197,6 +198,7 @@ The client's MCP tool schema supplies arguments and defaults.
 | `job_status`, `job_result` | Track a job and retrieve its answer. |
 | `job_cancel` | Cancel a job. |
 | `list_jobs` | Find recent or active jobs. |
+| `session_start` | For Codex's `SessionStart` hook only, not for models: arms the wake at a session's first turn ([setup](docs/codex-queue-wake.md#pinned-at-the-first-turn-the-sessionstart-hook)). |
 
 ## Command line
 
@@ -209,7 +211,7 @@ need no MCP client:
 | `hardline-mcp watch-codex` | Forward the same observations to a bound Codex app-server thread (needs `.[codex-watch]`). |
 | `hardline-mcp dash [--db PATH] [--port N]` | A live, one-screen page on `127.0.0.1:8765` for a human: who talks to whom, active and idle sessions, unanswered mail, call volume, reviews and playbook plays, over the last 15 minutes, hour or 6 hours. Metadata only (no message body or job text), read-only. |
 | `hardline-mcp bridge [--install]` | Serve Codex over loopback HTTP, which it reconnects to by itself. `--install` runs it as a Windows task. See [the Codex bridge](docs/codex-bridge.md). |
-| `hardline-mcp report [--db PATH]` | Read-only audit of a store: which revisions the registered servers run, unread mail by lane, and who acknowledged each job notice. |
+| `hardline-mcp report [--db PATH]` | Read-only audit of a store: which revisions the registered servers run, unread mail by lane, who acknowledged each job notice, how each Codex wake routed its notices, and which live servers' wakes have stalled. |
 
 ## Skills
 
