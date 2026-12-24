@@ -25,11 +25,12 @@ its own hint and never a newer one.
 
 from __future__ import annotations
 
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
-from .mailbox import _connect, _default_now, _iso
+from .mailbox import _connect, _default_now, _iso, _read_kept
 
 # A conversation claims few names; the cap only stops one that renames itself
 # endlessly from growing the table. Losing an old hint loses a suggestion.
@@ -99,12 +100,16 @@ def forget(
     return cursor.rowcount > 0
 
 
-def held_before(conversation: Optional[str], *, db_path: Optional[Path] = None) -> list[str]:
-    """The names ``conversation`` last held, oldest first."""
+def held_before(conversation: Optional[str]) -> list[str]:
+    """The names ``conversation`` last held, oldest first. Every wake poll asks."""
     if not conversation:
         return []
-    with closing(_connect(db_path)) as conn:
-        rows = conn.execute(
+    try:
+        rows = _read_kept(
             "SELECT recipient FROM lane_hints WHERE conversation = ? ORDER BY rowid", (conversation,)
-        ).fetchall()
+        )
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):  # an older revision's store, until a write adds it
+            return []
+        raise
     return [r[0] for r in rows]

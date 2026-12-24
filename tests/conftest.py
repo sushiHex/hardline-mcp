@@ -170,6 +170,7 @@ def _no_leaked_claims():
     """
     from hardline_mcp import adapters, procid
 
+    mailbox._drop_kept()
     adapters.reset_claimed_lanes()
     procid._current_identity = None
     server = sys.modules.get("hardline_mcp.server")
@@ -178,6 +179,7 @@ def _no_leaked_claims():
         server._registration_failure.clear()
         _reset_wakes(server)
     yield
+    mailbox._drop_kept()  # Windows cannot delete a test's store while it is open
     adapters.reset_claimed_lanes()
     if (server := sys.modules.get("hardline_mcp.server")) is not None:
         _reset_wakes(server)

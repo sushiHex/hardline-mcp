@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "        except BaseException:\n            _drop_kept()\n            raise\n",
+  "after": "        except BaseException:\n            raise\n",
+  "tests": [
+    "tests/test_mailbox.py::test_a_wake_read_that_failed_opens_the_store_again"
+  ]
+}

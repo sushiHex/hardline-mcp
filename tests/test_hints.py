@@ -79,9 +79,15 @@ def test_hints_are_bounded_newest_kept(store, monkeypatch):
 def test_a_store_without_the_table_has_no_hints(store):
     """A store an older revision built: nothing written, nothing to tell."""
     hints.record(OLD, CONVERSATION)
+    assert hints.held_before(CONVERSATION) == [OLD]
     with sqlite3.connect(store) as conn:
         conn.execute("DROP TABLE lane_hints")
-    assert hints.held_before(CONVERSATION) == []
+    conn.close()
+    try:
+        held = hints.held_before(CONVERSATION)
+    except sqlite3.OperationalError as exc:
+        held = exc
+    assert held == []
 
 
 # ── the server ──────────────────────────────────────────────────────────────

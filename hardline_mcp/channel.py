@@ -73,15 +73,9 @@ class Unavailable(Exception):
 
 
 def _read(sql: str, params: tuple) -> list[sqlite3.Row]:
-    """One short read-only query, like ``watch.read_pending``: ``mode=ro``, no
-    initializing connect, no transaction held past the statement."""
-    # Not resolve(): every poll is here, and that waits on Windows' mount manager.
-    db = mailbox._resolve_db(None).absolute()
+    """``mailbox._read_kept``, with every way to fail as one."""
     try:
-        uri = db.as_uri() + "?mode=ro"
-        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as conn:
-            conn.row_factory = sqlite3.Row
-            return conn.execute(sql, params).fetchall()
+        return mailbox._read_kept(sql, params)
     except (sqlite3.Error, OSError) as exc:
         raise Unavailable(str(exc)) from exc
 

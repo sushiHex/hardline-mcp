@@ -450,6 +450,50 @@ def _connect(db_path: Optional[Path]) -> sqlite3.Connection:
     raise sqlite3.OperationalError(f"{db_path} still lacks what it needs: {missing}")
 
 
+# The one connection this process keeps, and which file it opened. The wake loops
+# read every 2 s in every server, and opening and closing the store cost each
+# read dozens of file operations, the -wal and -shm often among them.
+_kept: Optional[tuple[tuple, sqlite3.Connection]] = None
+_kept_lock = threading.Lock()
+
+
+def _drop_kept() -> None:
+    global _kept
+    if _kept is not None:
+        _, conn = _kept
+        _kept = None
+        conn.close()
+
+
+def _read_kept(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    """One read-only statement on the default store, over the kept connection.
+
+    No transaction outlives the statement, so the next read sees every commit
+    and no writer's checkpoint waits. Opened anew after any error, and when the
+    path names another file. Never through ``_connect``: that would create a
+    missing store, which to a wake reads as no mail, and can wait far longer
+    than a reader of this one may.
+    """
+    global _kept
+    db = _resolve_db(None).absolute()  # not resolve(): that waits on Windows' mount manager
+    with _kept_lock:
+        try:
+            found = os.stat(db)
+            file = (db, found.st_dev, found.st_ino)
+            if _kept is not None and _kept[0] != file:
+                _drop_kept()
+            if _kept is None:
+                conn = sqlite3.connect(
+                    db.as_uri() + "?mode=ro", uri=True, timeout=0.25, check_same_thread=False
+                )
+                conn.row_factory = sqlite3.Row
+                _kept = (file, conn)
+            return _kept[1].execute(sql, params).fetchall()
+        except BaseException:
+            _drop_kept()
+            raise
+
+
 def _lanes(owned: LaneSpec) -> tuple[str, ...]:
     """Normalize "which recipients does this caller own" to a tuple, once.
 
