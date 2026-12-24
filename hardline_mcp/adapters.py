@@ -403,8 +403,15 @@ def _resolve(path: Path) -> Path:
     """``path`` resolved, as Codex can be given it. Python leaves Windows' ``\\\\?\\``
     prefix on a file that comes or goes meanwhile, as SQLite's -wal does, and
     the ``?`` in it refused the call. It stays on a name that means another
-    file without it (one ending in a dot), which must be refused."""
-    real = str(path.resolve())
+    file without it (one ending in a dot), which must be refused.
+
+    A file deleted meanwhile resolves to where Windows keeps it until its last
+    handle closes, and MXC will not start over a denial there. Asked again, the
+    name is free or a new file's, and resolves as any other."""
+    for _ in range(50):
+        real = str(path.resolve())
+        if "\\$Extend\\$Deleted" not in real:
+            break
     plain = re.sub(r"^\\\\\?\\(UNC\\|(?=[A-Za-z]:))", lambda m: r"\\" if m[1] else "", real)
     return Path(plain if ntpath.abspath(plain) == plain else real)
 
