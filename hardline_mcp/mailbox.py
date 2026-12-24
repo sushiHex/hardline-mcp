@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- not an identity: a finished child's pid can be reused, and cancelling
     -- on a stale pid would kill an unrelated process.
     child_key    TEXT,
+    verdict      TEXT,
     created_at   TEXT NOT NULL,
     started_at   TEXT,
     finished_at  TEXT
