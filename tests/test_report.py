@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 from collections import Counter
@@ -490,6 +491,11 @@ def test_verdicts_are_counted_by_agent_and_model(tmp_path):
     job({"ok": False}, model="m")
     job({"ok": True}, verdict="confirmed")
     jobs.create(agent="codex", requester="claude", label=None, request={}, db_path=db)
+    lost = jobs.create(
+        agent="codex", requester="claude", label=None, request={"model": "gone"}, db_path=db
+    )
+    with closing(sqlite3.connect(db)) as raw, raw:  # nobody has asked about it since
+        raw.execute("UPDATE jobs SET owner_key = 'another process' WHERE job_id = ?", (lost,))
 
     def entry(model, source, completed, changed, confirmed, wrong, not_completed):
         return {
@@ -505,6 +511,7 @@ def test_verdicts_are_counted_by_agent_and_model(tmp_path):
 
     assert report.report(db)["verdicts"] == [
         entry(None, "unknown", 1, 0, 1, 0, 0),
+        entry("gone", "requested", 0, 0, 0, 0, 1),
         entry("m", "reported", 2, 1, 0, 0, 0),
         entry("m", "requested", 1, 0, 0, 1, 1),
     ]
@@ -514,8 +521,11 @@ def test_verdicts_on_a_store_without_the_column_are_zero(tmp_path):
     db = tmp_path / "old.db"
     raw = sqlite3.connect(db)
     with raw:
-        raw.execute("CREATE TABLE jobs (agent TEXT, state TEXT, request TEXT, result TEXT)")
-        raw.execute("INSERT INTO jobs VALUES ('codex', 'completed', '{}', NULL)")
+        raw.execute(
+            "CREATE TABLE jobs (agent TEXT, state TEXT, request TEXT, result TEXT,"
+            " owner_pid INTEGER, owner_key TEXT)"
+        )
+        raw.execute("INSERT INTO jobs VALUES ('codex', 'completed', '{}', NULL, 1, 'k')")
     raw.close()
 
     got = report.report(db)["verdicts"]

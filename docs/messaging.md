@@ -215,8 +215,7 @@ It returns only `ok`, `job_id` and `verdict`. It is refused for an unknown or
 unfinished job, a job that did not complete, a session that does not hold the
 requesting lane (a bare name is shared, as for `ack`), and a verdict different
 from the one already recorded; repeating it is harmless. An unrated completed
-job's result carries a `rate` reminder for its requester, a rated one its
-`verdict`. Leaving a job unrated is fine. `hardline-mcp report` counts the
+job's result carries a `rate` reminder, a rated one its `verdict`. Leaving a job unrated is fine. `hardline-mcp report` counts the
 verdicts per agent and model.
 
 The job record survives a server restart; execution does not resume

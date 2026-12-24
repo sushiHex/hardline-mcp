@@ -111,7 +111,7 @@ def _row_to_dict(row) -> dict:
         "finished_at": row["finished_at"],
         "error": row["error"],
     }
-    if "verdict" in row.keys() and row["verdict"] is not None:
+    if row["verdict"] is not None:
         job["verdict"] = row["verdict"]
     try:
         job["request"] = json.loads(row["request"])
@@ -287,18 +287,6 @@ def finish(
                 (row["agent"], row["requester"], json.dumps(notice), stamp),
             )
     return True
-
-
-def requested_by(
-    requester: str,
-    *,
-    owned: LaneSpec | Callable = None,
-    db_path: Optional[Path] = None,
-) -> bool:
-    """Is a job from ``requester`` this caller's, by ``ack``'s rule: a bare name
-    is shared, a lane belongs to whoever holds it."""
-    with closing(_connect(db_path)) as conn:
-        return _lane_ackable(requester, owned(conn) if callable(owned) else owned)
 
 
 def rate(

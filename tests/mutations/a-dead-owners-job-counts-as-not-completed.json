@@ -1,0 +1,8 @@
+{
+ "file": "hardline_mcp/report.py",
+ "before": "if row[\"state\"] in ACTIVE_STATES and probe(row[\"owner_pid\"], row[\"owner_key\"]) != DEAD:",
+ "after": "if row[\"state\"] in ACTIVE_STATES:",
+ "tests": [
+  "tests/test_report.py::test_verdicts_are_counted_by_agent_and_model"
+ ]
+}

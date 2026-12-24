@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .delivery import GRACE, NOT_TOP_LEVEL
-from .jobs import ACTIVE_STATES, COMPLETED, TERMINAL_STATES, VERDICTS
+from .jobs import ACTIVE_STATES, COMPLETED, VERDICTS
 from .mailbox import _iso, _resolve_db
 from .procid import DEAD, instance_state
 from .sessions import _is_live, host_state
@@ -87,7 +87,7 @@ _READS = {
     "jobs": "SELECT job_id, agent, requester, state, owner_pid, owner_key, child_pid, child_key FROM jobs",
     # The served model only, never the reply around it. {verdict} is NULL on a
     # store that predates the column: nothing there is rated.
-    "outcomes": "SELECT agent, state, {verdict} AS verdict,"
+    "outcomes": "SELECT agent, state, owner_pid, owner_key, {verdict} AS verdict,"
     " CASE WHEN json_valid(result) THEN json_extract(result, '$.actual_model') END AS reported,"
     " CASE WHEN json_valid(request) THEN json_extract(request, '$.model') END AS requested"
     " FROM jobs",
@@ -226,8 +226,8 @@ def _verdicts(outcomes: list, *, probe: Callable) -> list:
     reported is never pooled with one only asked for."""
     entries: dict[tuple, Counter] = {}
     for row in outcomes:
-        if row["state"] not in TERMINAL_STATES:
-            continue
+        if row["state"] in ACTIVE_STATES and probe(row["owner_pid"], row["owner_key"]) != DEAD:
+            continue  # still at it; with its owner dead it is lost, recorded or not
         if row["reported"]:
             key = (row["agent"], str(row["reported"]), "reported")
         elif row["requested"]:

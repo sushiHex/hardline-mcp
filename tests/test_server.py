@@ -2556,9 +2556,8 @@ async def test_job_result_asks_for_a_verdict_and_records_it(async_store):
 
 
 @pytest.mark.anyio
-async def test_another_sessions_job_is_neither_offered_nor_rated(async_store):
+async def test_another_sessions_job_is_not_rated(async_store):
     job_id = _completed_job(async_store, "claude:other.1a2b3c4d")
 
-    assert "rate" not in await server.job_result(job_id=job_id)
     refused = await server.job_result(job_id=job_id, verdict="wrong")
     assert refused["ok"] is False and "does not hold" in refused["error"]

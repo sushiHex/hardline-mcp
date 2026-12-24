@@ -2183,8 +2183,8 @@ async def job_result(
     ``verdict`` records, once, whether a completed job's answer held up, and
     returns only a confirmation. Give it after checking the answer:
     ``changed`` (it led to a change you verified), ``confirmed`` (it checked
-    out and changed nothing) or ``wrong`` (its main claim did not hold). Only
-    the session that requested the job may rate it.
+    out and changed nothing) or ``wrong`` (its main claim did not hold). As
+    with ``ack``, only a session holding the lane that requested the job may.
     """
     job = await _in_thread(_settled_job, job_id)
     if job is None:
@@ -2203,13 +2203,10 @@ async def job_result(
         await _in_thread(_heartbeat)
         return await _in_thread(_consume, rate)
 
-    def requested_here(*, conversation, **held):
-        return jobs.requested_by(job["requester"], **held)
-
     rating = {}
     if "verdict" in job:
         rating = {"verdict": job["verdict"]}
-    elif job["state"] == jobs.COMPLETED and await _in_thread(_consume, requested_here):
+    elif job["state"] == jobs.COMPLETED:
         rating = {
             "rate": f"after checking it: job_result(job_id={job_id!r}, "
             "verdict=changed|confirmed|wrong), or leave unrated"

@@ -1,8 +1,0 @@
-{
-  "file": "hardline_mcp/server.py",
-  "before": "elif job[\"state\"] == jobs.COMPLETED and await _in_thread(_consume, requested_here):",
-  "after": "elif job[\"state\"] == jobs.COMPLETED:",
-  "tests": [
-    "tests/test_server.py::test_another_sessions_job_is_neither_offered_nor_rated"
-  ]
-}
