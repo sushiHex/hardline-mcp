@@ -428,15 +428,16 @@ def _exit_write(db_path: Path, job_id: str) -> Callable[[], None]:
     return write
 
 
-_working: list[None] = []  # one entry per tool body now in a thread
+_working: list[None] = []  # one entry per tool body not yet ended
 
 
-def _at_work(fn, *args, **kwargs):
-    """``fn``, counted in ``_working`` while it runs. In its thread, so one whose
-    caller gave up on it counts until it really ends."""
+@contextlib.contextmanager
+def _at_work():
+    """Counted in ``_working`` within. A cancelled call is answered at once,
+    while its body, shielded or abandoned, may not even have begun."""
     _working.append(None)
     try:
-        return fn(*args, **kwargs)
+        yield
     finally:
         _working.pop()
 
@@ -449,9 +450,10 @@ async def _in_thread(fn, *args, limiter=None, **kwargs):
     EVENT LOOP and holds no worker, whereas one offloaded first and blocked on a
     lock inside the worker holds a pool slot the whole time it waits.
     """
-    return await anyio.to_thread.run_sync(
-        functools.partial(_at_work, fn, *args, **kwargs), limiter=limiter
-    )
+    with _at_work():
+        return await anyio.to_thread.run_sync(
+            functools.partial(fn, *args, **kwargs), limiter=limiter
+        )
 
 
 # Seconds between progress notifications while a sync ask_* waits. Claude Code
@@ -494,7 +496,7 @@ async def _sync_agent(ctx: Context | None, fn, prompt: str, **kwargs) -> dict:
             if ctx is not None:
                 tg.start_soon(keep_alive)
             result = await anyio.to_thread.run_sync(
-                functools.partial(_at_work, fn, prompt, **kwargs), abandon_on_cancel=True
+                functools.partial(_at_work()(fn), prompt, **kwargs), abandon_on_cancel=True
             )
             tg.cancel_scope.cancel()
     except anyio.get_cancelled_exc_class():
@@ -3320,7 +3322,7 @@ async def serve_streams(
     _codex_wake[:] = [wake]  # the connection a Codex thread's names are bound to
     low = mcp._mcp_server
     options = low.create_initialization_options(
-        notification_options=NotificationOptions(tools_changed=True),  # said by ``front``
+        notification_options=NotificationOptions(tools_changed=fronted),  # ``front`` says it
         experimental_capabilities={channel.CAPABILITY: {}},
     )
     initialized = anyio.Event()
@@ -3328,15 +3330,17 @@ async def serve_streams(
     forward_send, forward_recv = anyio.create_memory_object_stream(0)
     async with anyio.create_task_group() as tg:
         tg.start_soon(channel.tap, read, forward_send, initialized, client)
-        tg.start_soon(_wake_claude, write.clone(), pusher, initialized, client, resolve_inbox)
+        tg.start_soon(
+            _wake_claude, write.clone(), pusher, initialized, client, resolve_inbox, fronted
+        )
         tg.start_soon(wake.run, initialized, client)
-        if fronted:
-            tg.start_soon(_offer_replacement, write.clone(), initialized)
         await low.run(forward_recv, write, options)
         tg.cancel_scope.cancel()
 
 
-async def _wake_claude(out, pusher: "channel.Pusher", initialized, client: dict, resolve_inbox) -> None:
+async def _wake_claude(
+    out, pusher: "channel.Pusher", initialized, client: dict, resolve_inbox, fronted: bool
+) -> None:
     """Wake a Claude Code client through its own inbox when one is proven,
     else by channel notifications on ``out`` - never both.
 
@@ -3353,10 +3357,14 @@ async def _wake_claude(out, pusher: "channel.Pusher", initialized, client: dict,
         if inbox is None:
             await pusher.run(send, initialized, client)
             return
-    claude = announce.add(
-        claude_inbox.ClaudeInboxWake(address=inbox, fulfil=pusher.fulfil, poll_s=pusher.poll_s)
-    )
-    await claude.run(initialized, client)
+        claude = announce.add(
+            claude_inbox.ClaudeInboxWake(address=inbox, fulfil=pusher.fulfil, poll_s=pusher.poll_s)
+        )
+        async with anyio.create_task_group() as tg:
+            if fronted:
+                tg.start_soon(_offer_replacement, out, claude)
+            await claude.run(initialized, client)
+            tg.cancel_scope.cancel()
 
 
 _OFFER_CHECK_S = 60.0
@@ -3378,33 +3386,32 @@ def _holds_nothing() -> bool:
     )
 
 
-async def _offer_replacement(out, initialized) -> None:
+async def _offer_replacement(out, wake: "announce.Announcer") -> None:
     """Offer to make way for newer code (``front``), once per revision.
 
-    Only a Claude session woken through its inbox: that wake can rest, so no
-    notice goes out between the offer and the end, and the next server announces
-    what arrives meanwhile. A request still unanswered is for the front to see.
-    The first wait is random: one merge is news to every session at once.
+    ``wake`` rests from before the last look until a swap would be over, so no
+    notice goes out that the next server would repeat. A request still
+    unanswered is for the front to see. The first wait is random: one merge is
+    news to every session at once.
     """
     note = JSONRPCNotification(jsonrpc="2.0", method=front.OFFER)
     offered = None  # the revision last offered for
-    async with out:
-        await initialized.wait()
-        await anyio.sleep(random.uniform(0, _OFFER_CHECK_S))
-        while True:
-            head = await anyio.to_thread.run_sync(_read_head)
-            wake = next((w for w in announce.installed() if w.transport == "inbox"), None)
-            if wake and _revision_note(head) and head[1] != offered and wake.rest(True):
-                try:
-                    if await anyio.to_thread.run_sync(_nothing_waits) and _holds_nothing():
-                        offered = head[1]
-                        await out.send(SessionMessage(message=JSONRPCMessage(note)))
-                        # If it is taken, this server ends before this does.
-                        await anyio.sleep(front.START_S * 1.5)
-                except Exception as exc:  # noqa: BLE001 - an offer must never end the serving
-                    channel._log(f"no replacement offered: {type(exc).__name__}: {exc}")
-                wake.rest(False)  # not when this ends: a wake that ends stays quiet
-            await anyio.sleep(_OFFER_CHECK_S)
+    await anyio.sleep(random.uniform(0, _OFFER_CHECK_S))
+    while True:
+        head = await anyio.to_thread.run_sync(_read_head)
+        if _revision_note(head) and head[1] != offered and wake.rest(True):
+            try:
+                if await anyio.to_thread.run_sync(_nothing_waits) and _holds_nothing():
+                    offered = head[1]
+                    await out.send(SessionMessage(message=JSONRPCMessage(note)))
+                    await anyio.sleep(front.START_S * 1.5)
+                    # Still here: a server that failed may have announced
+                    # itself, and its revision, over this one.
+                    await anyio.to_thread.run_sync(_announce_self)
+            except Exception as exc:  # noqa: BLE001 - an offer must never end the serving
+                channel._log(f"no replacement offered: {type(exc).__name__}: {exc}")
+            wake.rest(False)  # not when this ends: a wake that ends stays quiet
+        await anyio.sleep(_OFFER_CHECK_S)
 
 
 def _unregister_self() -> None:

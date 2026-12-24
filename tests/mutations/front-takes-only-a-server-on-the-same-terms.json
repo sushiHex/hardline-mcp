@@ -3,6 +3,8 @@
   "before": "                if not self.terms or _terms(answer) != self.terms:\n",
   "after": "                if not answer:\n",
   "tests": [
-    "tests/test_front.py::test_a_new_server_that_cannot_take_over_leaves_the_old_one[differs]"
+    "tests/test_front.py::test_a_new_server_that_cannot_take_over_leaves_the_old_one[differs]",
+    "tests/test_front.py::test_a_new_server_that_cannot_take_over_leaves_the_old_one[malformed]",
+    "tests/test_front.py::test_a_new_server_that_cannot_take_over_leaves_the_old_one[misaddressed]"
   ]
 }

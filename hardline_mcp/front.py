@@ -56,9 +56,12 @@ def _read(line: bytes) -> dict:
 
 
 def _terms(answer: dict) -> tuple:
-    """What an ``initialize`` answer settles for the life of the connection."""
-    result = answer.get("result") or {}
-    return result.get("protocolVersion"), result.get("capabilities")
+    """What an ``initialize`` answer settles for the life of the connection;
+    nothing, for what is no such answer."""
+    result = answer.get("result")
+    if not isinstance(result, dict):
+        return ()
+    return answer.get("id"), result.get("protocolVersion"), result.get("capabilities")
 
 
 class Front:
@@ -69,6 +72,7 @@ class Front:
         self.feeding = threading.Lock()  # held to write to the worker, and to swap it
         self.hello = b""  # the client's initialize, and its initialized
         self.ready = b""
+        self.gone = False  # the client is: nobody would end a new worker
         self.terms: tuple = ()
         self.worker = self._start()
 
@@ -92,6 +96,7 @@ class Front:
                 except OSError:
                     return  # it ended first, and ``run`` ends with it
         with self.feeding, contextlib.suppress(OSError):
+            self.gone = True
             self.worker.stdin.close()
 
     def run(self) -> int:
@@ -122,7 +127,7 @@ class Front:
         if not self.feeding.acquire(blocking=False):
             return False
         try:
-            if self.owed or not self.ready:
+            if self.gone or self.owed or not self.ready:
                 return False
             try:
                 new = self._start()

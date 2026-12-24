@@ -392,10 +392,6 @@ def add(wake: Announcer) -> Announcer:
     return wake
 
 
-def installed() -> tuple[Announcer, ...]:
-    return tuple(_installed)
-
-
 def accept_receipt(nonce: str) -> bool:
     return any(wake.accept_receipt(nonce) for wake in _installed)
 

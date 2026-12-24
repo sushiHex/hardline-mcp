@@ -27,6 +27,9 @@ import json, sys, time
 kind = open(sys.argv[1], encoding="utf-8").read()
 def say(**message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+def answer(id):
+    result = {"protocolVersion": "1", "capabilities": {"n": int(kind == "differs")}}
+    say(id=0 if kind == "misaddressed" else id, result="yes" if kind == "malformed" else result)
 for line in sys.stdin:
     asked = json.loads(line)
     method, id = asked["method"], asked.get("id")
@@ -35,7 +38,7 @@ for line in sys.stdin:
             sys.exit(3)
         if kind == "hangs":
             time.sleep(15)
-        say(id=id, result={"protocolVersion": "1", "capabilities": {"n": int(kind == "differs")}})
+        answer(id)
     elif method == "offer-unanswered":
         say(method="notifications/hardline/replaceable")
         say(id=id, result=kind)
@@ -45,6 +48,8 @@ for line in sys.stdin:
         say(id=id, result=kind)
         if method == "offer":
             say(method="notifications/hardline/replaceable")
+if kind == "offers-last":
+    say(method="notifications/hardline/replaceable")
 """
 
 
@@ -80,6 +85,13 @@ class Client:
     def hear(self):
         return json.loads(self.heard.readline())
 
+    def took(self):
+        """Whether the swap this waits for was made."""
+        try:
+            return self.tried.get(timeout=60)
+        except queue.Empty:
+            raise AssertionError("the offer came to nothing") from None
+
     def ask(self, method="ping"):
         self.ids += 1
         self.say(method, self.ids)
@@ -106,7 +118,7 @@ def test_a_new_server_takes_over_an_open_connection(client):
     client.kind.write_text("new", encoding="utf-8")
     old = client.front.worker
     assert client.ask("offer") == "old"
-    assert client.tried.get(timeout=60)
+    assert client.took()
     # Neither the offer nor the second answer to `initialize` is the client's.
     client.say("ping", 99)
     assert client.hear() == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
@@ -118,11 +130,11 @@ def test_a_request_the_old_server_has_keeps_it(client):
     client.open()
     client.kind.write_text("new", encoding="utf-8")
     assert client.ask("offer-unanswered") == "old"
-    assert not client.tried.get(timeout=60)
+    assert not client.took()
     assert client.ask() == "old"
 
 
-@pytest.mark.parametrize("kind", ["dies", "hangs", "differs", "is-missing"])
+@pytest.mark.parametrize("kind", ["dies", "hangs", "differs", "malformed", "misaddressed", "is-missing"])
 def test_a_new_server_that_cannot_take_over_leaves_the_old_one(client, monkeypatch, kind):
     monkeypatch.setattr(front, "START_S", 2.0 if kind == "hangs" else 60.0)
     client.open()
@@ -130,7 +142,7 @@ def test_a_new_server_that_cannot_take_over_leaves_the_old_one(client, monkeypat
     if kind == "is-missing":
         client.front.argv = [str(client.kind) + "-no-such-python"]
     assert client.ask("offer") == "old"
-    assert not client.tried.get(timeout=60)
+    assert not client.took()
     assert client.ask() == "old"
 
 
@@ -154,6 +166,18 @@ def test_a_client_that_leaves_ends_the_server(client):
     client.open()
     client.mine.close()
     client.runner.join(30)
+    assert client.code == [0]
+
+
+def test_no_server_is_started_for_a_client_that_left(tmp_path):
+    """Nobody would ever end it. The offer was already on its way."""
+    client = Client(tmp_path)
+    client.kind.write_text("offers-last", encoding="utf-8")
+    client.ask("initialize")
+    client.say("notifications/initialized")
+    client.mine.close()
+    client.runner.join(30)
+    client.front.worker.kill()
     assert client.code == [0]
 
 
@@ -271,6 +295,49 @@ def test_a_tool_body_counts_until_its_thread_ends(monkeypatch):
     while server._working and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not server._working
+
+
+@pytest.mark.anyio
+async def test_a_tool_body_counts_before_its_thread_begins(monkeypatch):
+    """Cancelled in between, it is answered at once and runs all the same."""
+    seen = []
+
+    async def queued(fn, **kwargs):
+        seen.append(len(server._working))
+        return fn()
+
+    monkeypatch.setattr(server.anyio.to_thread, "run_sync", queued)
+    assert await server._in_thread(lambda: "done") == "done"
+    assert seen == [1] and not server._working
+
+
+@pytest.mark.anyio
+async def test_an_offer_is_made_once_per_revision_while_the_wake_rests(monkeypatch):
+    head, announced = ["main", "b"], []
+    monkeypatch.setattr(server, "_OFFER_CHECK_S", 0.01)
+    monkeypatch.setattr(front, "START_S", 0.2)
+    monkeypatch.setattr(server, "_read_head", lambda: tuple(head))
+    monkeypatch.setattr(server, "_revision_note", lambda head: "moved")
+    monkeypatch.setattr(server, "_nothing_waits", lambda: True)
+    monkeypatch.setattr(server, "_holds_nothing", lambda: True)
+    monkeypatch.setattr(server, "_announce_self", lambda: announced.append(wake.resting))
+    wake = claude_inbox.ClaudeInboxWake(address=claude_inbox.Inbox("s", "t"))
+    out, heard = anyio.create_memory_object_stream(10)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(server._offer_replacement, out, wake)
+        with anyio.fail_after(30):
+            offer = await heard.receive()
+            assert offer.message.root.method == front.OFFER and wake.resting
+            while wake.resting:
+                await anyio.sleep(0.01)
+        # Refused: the new server, or its failure, is not what is on record.
+        assert announced == [True]
+        await anyio.sleep(0.3)
+        assert not heard.statistics().current_buffer_used, "offered twice for one revision"
+        head[1] = "c"
+        with anyio.fail_after(30):
+            await heard.receive()
+        tasks.cancel_scope.cancel()
 
 
 def test_a_resting_wake_starts_no_notice(idle, monkeypatch):

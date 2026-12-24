@@ -191,10 +191,16 @@ An agent keeps the stdio server it started until its user reconnects it, so a me
 
 **Which code runs.** Whatever the checkout holds at that moment, as for any new session, so keep unfinished work in a worktree. `hardline-mcp serve` turns it off.
 
-**Review record (gpt-6.3-astra, 2026-12-24, two rounds).** The first design registered the server itself. It was rejected: the lane was free between two servers, an armed Monitor died with the old pid, and the old server was gone before the new one had proven itself. Registering the front answers all three. The second round found that a new server which registers and then fails would have unregistered the session at exit, so a server behind a front never does; a reader prunes the row once the front is gone. Rejected from the second round:
+**Verified live (2026-12-24, Claude Code 2.1.358, Windows).** In one `claude -p` session kept open over `stream-json`, with an isolated checkout and store, the code changed between two turns while the session said nothing. The second turn ran the new revision under the same pid, and called a tool that only the new revision has: Claude Code follows `list_changed`. The front costs about 17 MB and, on a machine at full load, a second at startup.
+
+**Review record (gpt-6.3-astra, 2026-12-24, two rounds on the design, one on the code).** The first design registered the server itself. It was rejected: the lane was free between two servers, an armed Monitor died with the old pid, and the old server was gone before the new one had proven itself. Registering the front answers all three. The second round found that a new server which registers and then fails would have unregistered the session at exit, so a server behind a front never does; a reader prunes the row once the front is gone. Rejected from the second round:
 - *a request admitted after the offer can be cancelled, answered, and missed.* The offer and every answer leave on one ordered stream, so the front reads the offer first and still counts that request as unanswered;
-- *explicit resume and retire messages for the wake.* It rests longer than a swap can take, and the worst case is one repeated notice;
+- *explicit resume and retire messages for the wake.* It rests longer than a swap can take. The price is that an offer the front refuses, because a request came in within those milliseconds or the new code does not start, delays the session's next notice by up to 90 s, and is not repeated until the branch moves again;
 - *checking the branch again at the swap.* A checkout switched in those milliseconds would load as it does on any reconnect.
+
+The review of the code found that a cancelled call could leave a body still to run uncounted, that a client leaving during an offer left a server nobody would end, that a malformed answer ended the front, and that a server which failed left its revision on record: all fixed. Rejected: *a readiness acknowledgement after `initialize`.* A server that answers and then hangs would win the swap, as it would a reconnect.
+
+**When the client kills the front** instead of closing its input, the server sees its input end and leaves as on a clean exit: it finishes the calls already running, whose results it alone may record.
 
 ## Operator note
 

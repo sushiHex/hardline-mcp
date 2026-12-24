@@ -112,6 +112,7 @@ async def test_initialize_declares_the_channel_and_the_standing_rule(store):
         wire = await serving(tg, channel.Pusher(poll_s=0.02))
         result = await wire.handshake(client="anything")
         assert result["capabilities"]["experimental"] == {channel.CAPABILITY: {}}
+        assert not result["capabilities"]["tools"]["listChanged"], "only a front ever says so"
         assert "receipt" in result["instructions"]
         assert "tell the user who sent each message" in result["instructions"]
         tg.cancel_scope.cancel()
