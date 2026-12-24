@@ -133,12 +133,15 @@ class Front:
                 new = self._start()
             except OSError:  # say, the Python it runs on has moved
                 return False
-            deadline = threading.Timer(START_S, new.kill)
+            late: list = []
+            deadline = threading.Timer(START_S, lambda: late.append(new.kill()))
             deadline.start()
             try:
                 _say(new.stdin, self.hello)
                 answer = _read(new.stdout.readline())
-                if not self.terms or _terms(answer) != self.terms:
+                deadline.cancel()
+                deadline.join()  # it may be striking as the answer comes
+                if late or not self.terms or _terms(answer) != self.terms:
                     raise OSError("the new server did not answer as the old one did")
                 _say(new.stdin, self.ready)
             except OSError:

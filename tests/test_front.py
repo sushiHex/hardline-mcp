@@ -146,6 +146,22 @@ def test_a_new_server_that_cannot_take_over_leaves_the_old_one(client, monkeypat
     assert client.ask() == "old"
 
 
+def test_a_new_server_that_answers_as_its_time_runs_out_is_not_taken(client, monkeypatch):
+    """The deadline has struck and is about to end it."""
+    class Striking:
+        def __init__(self, _seconds, strike):
+            self.cancel = lambda: None
+            self.start = lambda: None
+            self.join = strike
+
+    client.open()
+    client.kind.write_text("new", encoding="utf-8")
+    monkeypatch.setattr(front.threading, "Timer", Striking)
+    assert client.ask("offer") == "old"
+    assert not client.took()
+    assert client.ask() == "old"
+
+
 def test_a_server_that_ends_by_itself_ends_the_front(client):
     client.open()
     client.say("exit", 99)
