@@ -741,3 +741,44 @@ def test_jobs_table_is_added_to_an_existing_messages_only_store(tmp_path):
     # ...and the pre-existing mail is untouched.
     msgs, _ = mailbox.inbox("hermes", auto_ack=False, db_path=db)
     assert [m["body"] for m in msgs] == ["pre-existing"]
+
+
+def test_a_completed_job_is_rated_once(tmp_path):
+    db = tmp_path / "mb.db"
+    job_id = _create(db, requester="claude:r")
+    _run_to_completion(db, job_id, {"ok": True})
+    rated = {"ok": True, "job_id": job_id, "verdict": "wrong"}
+
+    assert jobs.rate(job_id, "wrong", owned="claude:r", db_path=db) == rated
+    assert jobs.rate(job_id, "wrong", owned="claude:r", db_path=db) == rated
+    other = jobs.rate(job_id, "changed", owned="claude:r", db_path=db)
+    assert other["ok"] is False and "already rated" in other["error"]
+    assert jobs.get(job_id, db_path=db)["verdict"] == "wrong"
+
+
+def test_only_the_requesting_lane_may_rate(tmp_path):
+    db = tmp_path / "mb.db"
+    job_id = _create(db, requester="claude:r")
+    _run_to_completion(db, job_id, {"ok": True})
+
+    for owned in ("", "claude:other"):
+        refused = jobs.rate(job_id, "wrong", owned=owned, db_path=db)
+        assert refused["ok"] is False and "does not hold" in refused["error"]
+    assert "verdict" not in jobs.get(job_id, db_path=db)
+
+    bare = _create(db, requester="hermes")  # shared, as for ack
+    _run_to_completion(db, bare, {"ok": True})
+    assert jobs.rate(bare, "confirmed", owned="", db_path=db)["ok"] is True
+
+
+def test_only_a_completed_job_is_rated(tmp_path):
+    db = tmp_path / "mb.db"
+    queued = _create(db, requester="hermes")
+    failed = _create(db, requester="hermes")
+    _run_to_completion(db, failed, {"ok": False, "error": "boom"})
+
+    for job_id in (queued, failed):
+        refused = jobs.rate(job_id, "wrong", db_path=db)
+        assert refused["ok"] is False and "completed" in refused["error"]
+        assert "verdict" not in jobs.get(job_id, db_path=db)
+    assert "no job" in jobs.rate("job_nope", "wrong", db_path=db)["error"]

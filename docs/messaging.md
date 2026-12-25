@@ -202,6 +202,22 @@ in one SQLite transaction. The notice includes `job_id`, terminal `state`, and
 details. Repeated completion does not duplicate notices. The notice sender
 records the provider that ran, including `codex` after Claude quota redirection.
 
+`job_result(job_id=..., verdict=...)` records whether a completed answer was
+useful, after you have checked and acted on it:
+
+| Verdict | Meaning |
+| --- | --- |
+| `changed` | It led to a change you verified. |
+| `confirmed` | It checked out and changed nothing. |
+| `wrong` | Its main claim did not hold when you checked. |
+
+It returns only `ok`, `job_id` and `verdict`. It is refused for an unknown or
+unfinished job, a job that did not complete, a session that does not hold the
+requesting lane (a bare name is shared, as for `ack`), and a verdict different
+from the one already recorded; repeating it is harmless. An unrated completed
+job's result carries a `rate` reminder, a rated one its `verdict`. Leaving a job unrated is fine. `hardline-mcp report` counts the
+verdicts per agent and model.
+
 The job record survives a server restart; execution does not resume
 automatically. Poll `job_status` when waiting for a particular run, even if no
 notice arrives. `list_jobs(active_only=True)` finds work still in flight.

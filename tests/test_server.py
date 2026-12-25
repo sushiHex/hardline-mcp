@@ -2530,3 +2530,34 @@ async def test_async_tools_round_trip(monkeypatch, tmp_path):
 
     hist = await server.history(agent="hermes")
     assert hist["count"] == 1 and hist["messages"][0]["body"] == "hi there"
+
+
+def _completed_job(db, requester):
+    job_id = server.jobs.create(
+        agent="codex", requester=requester, label=None, request={}, db_path=db
+    )
+    server.jobs.mark_running(job_id, db_path=db)
+    server.jobs.finish(job_id, result={"ok": True, "reply": "r"}, db_path=db)
+    return job_id
+
+
+@pytest.mark.anyio
+async def test_job_result_asks_for_a_verdict_and_records_it(async_store):
+    job_id = _completed_job(async_store, "hermes")
+
+    assert "verdict=" in (await server.job_result(job_id=job_id))["rate"]
+    assert await server.job_result(job_id=job_id, verdict="changed") == {
+        "ok": True,
+        "job_id": job_id,
+        "verdict": "changed",
+    }
+    after = await server.job_result(job_id=job_id)
+    assert after["verdict"] == "changed" and "rate" not in after
+
+
+@pytest.mark.anyio
+async def test_another_sessions_job_is_not_rated(async_store):
+    job_id = _completed_job(async_store, "claude:other.1a2b3c4d")
+
+    refused = await server.job_result(job_id=job_id, verdict="wrong")
+    assert refused["ok"] is False and "does not hold" in refused["error"]

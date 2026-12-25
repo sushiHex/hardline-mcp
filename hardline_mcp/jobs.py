@@ -39,7 +39,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from .mailbox import _bounded, _connect, _default_now, _iso
+from .mailbox import (
+    LaneSpec,
+    _bounded,
+    _connect,
+    _default_now,
+    _iso,
+    _lane_ackable,
+    _lane_clause,
+    _lanes,
+)
 from .procid import (
     DEAD,
     current_identity,
@@ -57,6 +66,9 @@ LOST = "lost"
 
 TERMINAL_STATES = frozenset({COMPLETED, FAILED, CANCELLED, LOST})
 ACTIVE_STATES = frozenset({QUEUED, RUNNING})
+
+# What a requester found on checking a completed job's answer.
+VERDICTS = ("changed", "confirmed", "wrong")
 
 DEFAULT_JOB_LIMIT = 25
 MAX_JOB_LIMIT = 200
@@ -99,6 +111,8 @@ def _row_to_dict(row) -> dict:
         "finished_at": row["finished_at"],
         "error": row["error"],
     }
+    if row["verdict"] is not None:
+        job["verdict"] = row["verdict"]
     try:
         job["request"] = json.loads(row["request"])
     except (TypeError, ValueError):
@@ -273,6 +287,41 @@ def finish(
                 (row["agent"], row["requester"], json.dumps(notice), stamp),
             )
     return True
+
+
+def rate(
+    job_id: str,
+    verdict: str,
+    *,
+    owned: LaneSpec | Callable = None,
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Record once whether a completed job's answer held up. ``owned`` is as in
+    ``mailbox.ack``; the same verdict again is accepted and changes nothing."""
+    with closing(_connect(db_path)) as conn:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            mine = _lanes(owned(conn) if callable(owned) else owned)
+            clause, lane_params = _lane_clause(mine, "requester")
+            conn.execute(
+                "UPDATE jobs SET verdict = ? WHERE job_id = ? AND state = ?"
+                " AND verdict IS NULL" + clause,
+                (verdict, job_id, COMPLETED) + lane_params,
+            )
+            row = conn.execute(
+                "SELECT state, requester, verdict FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+    if row is None:
+        error = f"no job {job_id!r}"
+    elif row["state"] != COMPLETED:
+        error = f"job is {row['state']}; only a completed job can be rated"
+    elif not _lane_ackable(row["requester"], mine):
+        error = f"job was requested by {row['requester']!r}, which this session does not hold"
+    elif row["verdict"] != verdict:
+        error = f"job is already rated {row['verdict']!r}"
+    else:
+        return {"ok": True, "job_id": job_id, "verdict": verdict}
+    return {"ok": False, "error": error}
 
 
 def get(
