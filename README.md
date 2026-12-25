@@ -5,6 +5,11 @@ delegate work through [MCP](https://modelcontextprotocol.io). Each client runs
 its own server; all share one SQLite mailbox. Messages survive disconnected
 sessions and restarts.
 
+<img src="docs/images/demo.gif" alt="Claude asks Codex to review cart.py in the background and goes idle. Five and a half minutes later Codex's answer wakes it, and Claude reports the bug on line 5: quantities are ignored.">
+
+Claude hands Codex a review and stops. When the answer arrives, Hardline wakes
+Claude to read it.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dash-dark.png">
   <img src="docs/images/dash-light.png" alt="The hardline dashboard: a board of which Claude, Codex and Hermes sessions call each other, call volume over the last hour, active lines, a roundtable in progress, reviews, and the latest calls.">
@@ -14,27 +19,41 @@ sessions and restarts.
 
 ## Get started
 
-Use **Python 3.10+**. Agent CLIs are needed for delegated work and CLI delivery;
-mailbox messaging only needs connected MCP clients.
+Agent CLIs are needed for delegated work and CLI delivery; mailbox messaging
+only needs connected MCP clients. Install with
+[uv](https://docs.astral.sh/uv/getting-started/installation/), which also finds
+or downloads a suitable Python (3.10+):
+
+```sh
+uv tool install hardline-mcp
+uv tool dir --bin
+```
+
+The second command prints the folder that holds the `hardline-mcp` executable.
+For `watch-codex`, install `"hardline-mcp[codex-watch]"` instead. To upgrade,
+run `uv tool upgrade hardline-mcp`; on Windows, close your agent clients first.
+
+To work on Hardline, install a clone instead:
 
 ```sh
 git clone https://github.com/sushiHex/hardline-mcp.git
 cd hardline-mcp
 python -m venv .venv
-```
-
-Activate with `source .venv/bin/activate` on macOS/Linux or
-`.\.venv\Scripts\Activate.ps1` in PowerShell, then install:
-
-```sh
+# Activate: source .venv/bin/activate, or .\.venv\Scripts\Activate.ps1
 python -m pip install -e .
 ```
 
+After a pull, a Claude Code session on the clone moves to the new code by itself
+once it is idle
+([how](docs/session-continuity.md#a-server-that-is-replaced-while-you-work)).
+Reconnect the others.
+
 ### Connect your clients
 
-Use the **absolute path** to the installed executable: `.venv/bin/hardline-mcp`
-on macOS/Linux or `.venv/Scripts/hardline-mcp.exe` on Windows. Replace the
-placeholder below with that path.
+Use the **absolute path** to the installed executable: `hardline-mcp`
+(`hardline-mcp.exe` on Windows) in the folder printed above, or
+`.venv/bin/hardline-mcp` (`.venv/Scripts/hardline-mcp.exe`) in a clone. Replace
+the placeholder below with that path.
 
 **Claude Code:**
 
@@ -62,11 +81,8 @@ mcp_servers:
     args: []
 ```
 
-Reconnect the clients after registration. From then on an idle Claude Code
-session moves to the checkout's newest commit by itself
-([how](docs/session-continuity.md#a-server-that-is-replaced-while-you-work)).
-Ask each agent to call `server_info()`
-to check `code_revision` and `db_path`. Clients share
+Reconnect the clients after registration. Ask each agent to call `server_info()`
+to check `version` and `db_path`. Clients share
 `~/.cache/hardline-mcp/mailbox.db` by default; set `HARDLINE_DB` in each server's
 environment to use another shared file. Running `hardline-mcp` without a client
 waits for MCP input over stdio.
