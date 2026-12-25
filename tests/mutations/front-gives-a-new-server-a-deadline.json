@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/front.py",
+  "before": "            deadline.start()\n",
+  "after": "",
+  "tests": [
+    "tests/test_front.py::test_a_new_server_that_cannot_take_over_leaves_the_old_one[hangs]"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "                    await anyio.to_thread.run_sync(_announce_self)\n",
+  "after": "",
+  "tests": [
+    "tests/test_front.py::test_an_offer_is_made_once_per_revision_while_the_wake_rests"
+  ]
+}

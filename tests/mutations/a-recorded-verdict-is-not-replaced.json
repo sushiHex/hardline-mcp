@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/jobs.py",
+  "before": "\" AND verdict IS NULL\" + clause,",
+  "after": "\"\" + clause,",
+  "tests": [
+    "tests/test_jobs.py::test_a_completed_job_is_rated_once"
+  ]
+}

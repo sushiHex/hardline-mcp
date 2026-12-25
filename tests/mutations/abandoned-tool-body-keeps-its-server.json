@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "functools.partial(_at_work()(fn), prompt, **kwargs)",
+  "after": "functools.partial(fn, prompt, **kwargs)",
+  "tests": [
+    "tests/test_front.py::test_a_tool_body_counts_until_its_thread_ends"
+  ]
+}

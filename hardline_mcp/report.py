@@ -13,7 +13,8 @@ Read-only: opened ``mode=ro``, never through the initializing
 ``mailbox._connect``; nothing is pruned or created. Every table is read in one
 snapshot that is closed before any process is probed, so a slow probe never
 holds a reader against the store's writers and checkpoints. Columns are named,
-so one that is missing makes its section ``unavailable``, never zero.
+so one that is missing makes its section ``unavailable``, never zero
+(but ``verdict``: a store without it has rated nothing).
 
 Usage: hardline-mcp report [--db PATH]
 """
@@ -32,7 +33,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .delivery import GRACE, NOT_TOP_LEVEL
-from .jobs import ACTIVE_STATES
+from .jobs import ACTIVE_STATES, COMPLETED, VERDICTS
 from .mailbox import _iso, _resolve_db
 from .procid import DEAD, instance_state
 from .sessions import _is_live, host_state
@@ -84,6 +85,12 @@ _READS = {
     "revisions": "SELECT pid, process_key, revision FROM process_revisions",
     "legacy": "SELECT DISTINCT pid, process_key FROM sessions",
     "jobs": "SELECT job_id, agent, requester, state, owner_pid, owner_key, child_pid, child_key FROM jobs",
+    # The served model only, never the reply around it. {verdict} is NULL on a
+    # store that predates the column: nothing there is rated.
+    "outcomes": "SELECT agent, state, owner_pid, owner_key, {verdict} AS verdict,"
+    " CASE WHEN json_valid(result) THEN json_extract(result, '$.actual_model') END AS reported,"
+    " CASE WHEN json_valid(request) THEN json_extract(request, '$.model') END AS requested"
+    " FROM jobs",
     "acks": "SELECT message_id, pid, process_key, conversation FROM message_acks",
     # instr, not LIKE: LIKE reads `_` as a wildcard. Parsed and checked below.
     "notices": "SELECT id, sender, recipient, body, created_at, acked_at FROM messages"
@@ -126,6 +133,7 @@ def report(db_path: Optional[Path] = None) -> dict:
         "processes": _section(_processes, read, probe, "sessions", "revisions"),
         "legacy_sessions": _section(_legacy_sessions, read, probe, "legacy"),
         "job_notices": _section(_job_notices, read, probe, "jobs", "acks", "notices", "unrecorded"),
+        "verdicts": _section(_verdicts, read, probe, "outcomes"),
         "tokenless": _section(_tokenless, read, probe, "sessions", "jobs"),
         "unread_mail": _section(
             functools.partial(_unread_mail, now=now), read, probe, "unread", "sessions"
@@ -149,12 +157,14 @@ def _snapshot(db: Path) -> dict:
         conn.execute("BEGIN")
         tables = {r[0] for r in conn.execute(tables_sql)}
         read = {}
+        rated = any(r["name"] == "verdict" for r in conn.execute("PRAGMA table_info(jobs)"))
         for name, sql in _READS.items():
             table = _MAY_BE_ABSENT.get(name)
             if table and table not in tables:
                 read[name] = None
                 continue
             try:
+                sql = sql.replace("{verdict}", "verdict" if rated else "NULL")
                 read[name] = [dict(r) for r in conn.execute(sql)]
             except sqlite3.OperationalError as exc:
                 if "no such table" not in str(exc) and "no such column" not in str(exc):
@@ -208,6 +218,39 @@ def _legacy_sessions(legacy: Optional[list], *, probe: Callable) -> dict:
         "table": True,
         "processes": dict(Counter(probe(r["pid"], r["process_key"]) for r in legacy)),
     }
+
+
+def _verdicts(outcomes: list, *, probe: Callable) -> list:
+    """Finished jobs by agent and model, with the verdicts their requesters
+    recorded; the rest of ``completed`` are unrated. A model the provider
+    reported is never pooled with one only asked for."""
+    entries: dict[tuple, Counter] = {}
+    for row in outcomes:
+        if row["state"] in ACTIVE_STATES and probe(row["owner_pid"], row["owner_key"]) != DEAD:
+            continue  # still at it; with its owner dead it is lost, recorded or not
+        if row["reported"]:
+            key = (row["agent"], str(row["reported"]), "reported")
+        elif row["requested"]:
+            key = (row["agent"], str(row["requested"]), "requested")
+        else:
+            key = (row["agent"], None, "unknown")
+        counts = entries.setdefault(key, Counter())
+        if row["state"] == COMPLETED:
+            counts["completed"] += 1
+            counts[row["verdict"]] += 1
+        else:
+            counts["not_completed"] += 1
+    return [
+        {
+            "agent": agent,
+            "model": model,
+            "model_source": source,
+            **{n: counts[n] for n in ("completed", *VERDICTS, "not_completed")},
+        }
+        for (agent, model, source), counts in sorted(
+            entries.items(), key=lambda e: (e[0][0], e[0][1] or "", e[0][2])
+        )
+    ]
 
 
 def _job_id(body: str) -> Optional[str]:

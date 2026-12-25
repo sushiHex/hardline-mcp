@@ -1,0 +1,13 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        _working or _pending_jobs or _debts or _registration_failure or adapters._declared_agent\n        or adapters.claimed_lanes() or adapters.pending_records()\n",
+  "after": "        _registration_failure\n",
+  "tests": [
+    "tests/test_front.py::test_a_server_that_holds_something_is_not_replaceable[working]",
+    "tests/test_front.py::test_a_server_that_holds_something_is_not_replaceable[job]",
+    "tests/test_front.py::test_a_server_that_holds_something_is_not_replaceable[debt]",
+    "tests/test_front.py::test_a_server_that_holds_something_is_not_replaceable[declared]",
+    "tests/test_front.py::test_a_server_that_holds_something_is_not_replaceable[claimed]",
+    "tests/test_front.py::test_a_server_that_holds_something_is_not_replaceable[waiting-for-a-name]"
+  ]
+}

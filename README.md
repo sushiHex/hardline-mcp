@@ -43,6 +43,11 @@ python -m venv .venv
 python -m pip install -e .
 ```
 
+After a pull, a Claude Code session on the clone moves to the new code by itself
+once it is idle
+([how](docs/session-continuity.md#a-server-that-is-replaced-while-you-work)).
+Reconnect the others.
+
 ### Connect your clients
 
 Use the **absolute path** to the installed executable: `hardline-mcp`
@@ -228,11 +233,12 @@ need no MCP client:
 
 | Command | Purpose |
 | --- | --- |
+| `hardline-mcp serve` | Serve MCP from this one process, which never replaces itself: register `args = ["serve"]` to turn self-update off. |
 | `hardline-mcp watch` | Level-triggered observer of unread mail, for a Claude Monitor. `server_info()` gives the exact arguments. |
 | `hardline-mcp watch-codex` | Forward the same observations to a bound Codex app-server thread (needs `.[codex-watch]`). |
 | `hardline-mcp dash [--db PATH] [--port N]` | A live, one-screen page on `127.0.0.1:8765` for a human: who talks to whom, active and idle sessions, unanswered mail, call volume, reviews and playbook plays, over the last 15 minutes, hour or 6 hours. Metadata only (no message body or job text), read-only. |
 | `hardline-mcp bridge [--install]` | Serve Codex over loopback HTTP, which it reconnects to by itself. `--install` runs it as a Windows task. See [the Codex bridge](docs/codex-bridge.md). |
-| `hardline-mcp report [--db PATH]` | Read-only audit of a store: which revisions the registered servers run, unread mail by lane, who acknowledged each job notice, how each Codex wake routed its notices, and which live servers' wakes have stalled. |
+| `hardline-mcp report [--db PATH]` | Read-only audit of a store: which revisions the registered servers run, unread mail by lane, who acknowledged each job notice, how each Codex wake routed its notices, verdicts on finished jobs per agent and model, and which live servers' wakes have stalled. |
 
 ## Skills
 

@@ -24,6 +24,7 @@ import functools
 import json
 import math
 import os
+import random
 import threading
 import time
 import traceback
@@ -33,6 +34,7 @@ from typing import Callable, Literal
 
 import anyio.to_thread
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.lowlevel import NotificationOptions
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
 from mcp.types import JSONRPCMessage, JSONRPCNotification
@@ -46,6 +48,7 @@ from . import (
     codex_queue,
     delivery,
     dispatch,
+    front,
     hints,
     jobs,
     mailbox,
@@ -425,6 +428,20 @@ def _exit_write(db_path: Path, job_id: str) -> Callable[[], None]:
     return write
 
 
+_working: list[None] = []  # one entry per tool body not yet ended
+
+
+@contextlib.contextmanager
+def _at_work():
+    """Counted in ``_working`` within. A cancelled call is answered at once,
+    while its body, shielded or abandoned, may not even have begun."""
+    _working.append(None)
+    try:
+        yield
+    finally:
+        _working.pop()
+
+
 async def _in_thread(fn, *args, limiter=None, **kwargs):
     """Run a blocking tool body off the event loop.
 
@@ -433,9 +450,10 @@ async def _in_thread(fn, *args, limiter=None, **kwargs):
     EVENT LOOP and holds no worker, whereas one offloaded first and blocked on a
     lock inside the worker holds a pool slot the whole time it waits.
     """
-    return await anyio.to_thread.run_sync(
-        functools.partial(fn, *args, **kwargs), limiter=limiter
-    )
+    with _at_work():
+        return await anyio.to_thread.run_sync(
+            functools.partial(fn, *args, **kwargs), limiter=limiter
+        )
 
 
 # Seconds between progress notifications while a sync ask_* waits. Claude Code
@@ -478,7 +496,7 @@ async def _sync_agent(ctx: Context | None, fn, prompt: str, **kwargs) -> dict:
             if ctx is not None:
                 tg.start_soon(keep_alive)
             result = await anyio.to_thread.run_sync(
-                functools.partial(fn, prompt, **kwargs), abandon_on_cancel=True
+                functools.partial(_at_work()(fn), prompt, **kwargs), abandon_on_cancel=True
             )
             tg.cancel_scope.cancel()
     except anyio.get_cancelled_exc_class():
@@ -1968,7 +1986,7 @@ async def server_info() -> dict:
         "schema_version": mailbox.SCHEMA_VERSION,
         "module_path": str(Path(mailbox.__file__).resolve()),
         "db_path": str(mailbox._resolve_db(None)),
-        "pid": os.getpid(),
+        "pid": procid.current_identity()[0],
         "watch": watch.launch_info(adapters.self_agent()),
         # Which binary was picked has cost a whole investigation before: an
         # old Codex bundle once ran ahead of the maintained one on PATH (#31).
@@ -2171,12 +2189,20 @@ async def job_status(job_id: str) -> dict:
 
 
 @mcp.tool()
-async def job_result(job_id: str) -> dict:
+async def job_result(
+    job_id: str, verdict: Literal["changed", "confirmed", "wrong"] | None = None
+) -> dict:
     """The terminal result of a finished job, in full and never truncated.
 
     Completion stores the result and a small mailbox notice in one transaction.
     Reading or acknowledging that notice does not remove the result. Lost or
     cancelled jobs may have no result; inspect the returned state and error.
+
+    ``verdict`` records, once, whether a completed job's answer held up, and
+    returns only a confirmation. Give it after checking the answer:
+    ``changed`` (it led to a change you verified), ``confirmed`` (it checked
+    out and changed nothing) or ``wrong`` (its main claim did not hold). As
+    with ``ack``, only a session holding the lane that requested the job may.
     """
     job = await _in_thread(_settled_job, job_id)
     if job is None:
@@ -2187,6 +2213,22 @@ async def job_result(job_id: str) -> dict:
             "error": f"job is {job['state']}, not finished",
             "state": job["state"],
         }
+    if verdict is not None:
+
+        def rate(*, conversation, **held):
+            return jobs.rate(job_id, verdict, **held)
+
+        await _in_thread(_heartbeat)
+        return await _in_thread(_consume, rate)
+
+    rating = {}
+    if "verdict" in job:
+        rating = {"verdict": job["verdict"]}
+    elif job["state"] == jobs.COMPLETED:
+        rating = {
+            "rate": f"after checking it: job_result(job_id={job_id!r}, "
+            "verdict=changed|confirmed|wrong), or leave unrated"
+        }
     hint = (job.get("request") or {}).get("model_hint")
     return {
         "ok": True,
@@ -2196,6 +2238,7 @@ async def job_result(job_id: str) -> dict:
         "error": job.get("error"),
         "started_at": job.get("started_at"),
         "finished_at": job.get("finished_at"),
+        **rating,
         **({"model_hint": hint} if hint else {}),
     }
 
@@ -3247,22 +3290,24 @@ def main() -> None:
     select()
 
 
-def serve() -> None:
-    """Serve MCP over stdio: ``hardline-mcp`` with no command."""
+def serve(fronted: bool = False) -> None:
+    """Serve MCP over stdio. ``fronted``: from behind a ``front``, which can put
+    another server in this one's place."""
     # Announce before serving, so a session is discoverable from its first
     # moment rather than only after it happens to call a tool. Best effort by
     # construction (see _announce_self): a registry problem must not stop the
     # server from doing its actual job.
     _announce_self()
-    atexit.register(_unregister_self)
+    if not fronted:  # the row names the front, whichever server behind it ends
+        atexit.register(_unregister_self)
     atexit.register(_settle_at_exit)
     try:
-        anyio.run(_serve_stdio)
+        anyio.run(_serve_stdio, fronted)
     finally:
         _drain_async_executor_at_exit()
 
 
-async def _serve_stdio() -> None:
+async def _serve_stdio(fronted: bool = False) -> None:
     """Drop-in for ``FastMCP.run_stdio_async``, with channel push spliced in.
 
     Whichever wake runs also regains lanes, so a moved or reconnected
@@ -3274,6 +3319,7 @@ async def _serve_stdio() -> None:
             write,
             channel.Pusher(fulfil=_regain_lanes),
             resolve_inbox=claude_inbox.address,
+            fronted=fronted,
         )
 
 
@@ -3283,8 +3329,10 @@ async def serve_streams(
     pusher: "channel.Pusher",
     wake: "codex_queue.CodexWake | None" = None,
     resolve_inbox: "Callable[[], claude_inbox.Inbox | None]" = lambda: None,
+    fronted: bool = False,
 ) -> None:
-    """Serve on the given streams: FastMCP's own ``Server.run``, plus three tasks.
+    """Serve on the given streams: FastMCP's own ``Server.run``, plus the wakes and
+    a ``fronted`` server's offer to be replaced.
 
     The initialize result declares ``experimental["claude/channel"]``, which
     FastMCP's ``run_stdio_async`` cannot - it passes no experimental
@@ -3299,20 +3347,25 @@ async def serve_streams(
     _codex_wake[:] = [wake]  # the connection a Codex thread's names are bound to
     low = mcp._mcp_server
     options = low.create_initialization_options(
-        experimental_capabilities={channel.CAPABILITY: {}}
+        notification_options=NotificationOptions(tools_changed=fronted),  # ``front`` says it
+        experimental_capabilities={channel.CAPABILITY: {}},
     )
     initialized = anyio.Event()
     client: dict = {}
     forward_send, forward_recv = anyio.create_memory_object_stream(0)
     async with anyio.create_task_group() as tg:
         tg.start_soon(channel.tap, read, forward_send, initialized, client)
-        tg.start_soon(_wake_claude, write.clone(), pusher, initialized, client, resolve_inbox)
+        tg.start_soon(
+            _wake_claude, write.clone(), pusher, initialized, client, resolve_inbox, fronted
+        )
         tg.start_soon(wake.run, initialized, client)
         await low.run(forward_recv, write, options)
         tg.cancel_scope.cancel()
 
 
-async def _wake_claude(out, pusher: "channel.Pusher", initialized, client: dict, resolve_inbox) -> None:
+async def _wake_claude(
+    out, pusher: "channel.Pusher", initialized, client: dict, resolve_inbox, fronted: bool
+) -> None:
     """Wake a Claude Code client through its own inbox when one is proven,
     else by channel notifications on ``out`` - never both.
 
@@ -3329,10 +3382,61 @@ async def _wake_claude(out, pusher: "channel.Pusher", initialized, client: dict,
         if inbox is None:
             await pusher.run(send, initialized, client)
             return
-    claude = announce.add(
-        claude_inbox.ClaudeInboxWake(address=inbox, fulfil=pusher.fulfil, poll_s=pusher.poll_s)
+        claude = announce.add(
+            claude_inbox.ClaudeInboxWake(address=inbox, fulfil=pusher.fulfil, poll_s=pusher.poll_s)
+        )
+        async with anyio.create_task_group() as tg:
+            if fronted:
+                tg.start_soon(_offer_replacement, out, claude)
+            await claude.run(initialized, client)
+            tg.cancel_scope.cancel()
+
+
+_OFFER_CHECK_S = 60.0
+
+
+def _nothing_waits() -> bool:
+    """No unread mail that a new server would announce a second time: at this
+    session's names, or at one it held before. Blocking."""
+    names = (*adapters.owned_recipients(), *channel.held_before())
+    return not channel.waiting(names)
+
+
+def _holds_nothing() -> bool:
+    """Nothing here that only this process knows. Memory only: ``_offer_replacement``
+    asks it and offers in one step of the event loop."""
+    return not (
+        _working or _pending_jobs or _debts or _registration_failure or adapters._declared_agent
+        or adapters.claimed_lanes() or adapters.pending_records()
     )
-    await claude.run(initialized, client)
+
+
+async def _offer_replacement(out, wake: "announce.Announcer") -> None:
+    """Offer to make way for newer code (``front``), once per revision.
+
+    ``wake`` rests from before the last look until a swap would be over, so no
+    notice goes out that the next server would repeat. A request still
+    unanswered is for the front to see. The first wait is random: one merge is
+    news to every session at once.
+    """
+    note = JSONRPCNotification(jsonrpc="2.0", method=front.OFFER)
+    offered = None  # the revision last offered for
+    await anyio.sleep(random.uniform(0, _OFFER_CHECK_S))
+    while True:
+        head = await anyio.to_thread.run_sync(_read_head)
+        if _revision_note(head) and head[1] != offered and wake.rest(True):
+            try:
+                if await anyio.to_thread.run_sync(_nothing_waits) and _holds_nothing():
+                    offered = head[1]
+                    await out.send(SessionMessage(message=JSONRPCMessage(note)))
+                    await anyio.sleep(front.START_S * 1.5)
+                    # Still here: a server that failed may have announced
+                    # itself, and its revision, over this one.
+                    await anyio.to_thread.run_sync(_announce_self)
+            except Exception as exc:  # noqa: BLE001 - an offer must never end the serving
+                channel._log(f"no replacement offered: {type(exc).__name__}: {exc}")
+            wake.rest(False)  # not when this ends: a wake that ends stays quiet
+        await anyio.sleep(_OFFER_CHECK_S)
 
 
 def _unregister_self() -> None:

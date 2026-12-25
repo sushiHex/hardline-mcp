@@ -403,8 +403,15 @@ def _resolve(path: Path) -> Path:
     """``path`` resolved, as Codex can be given it. Python leaves Windows' ``\\\\?\\``
     prefix on a file that comes or goes meanwhile, as SQLite's -wal does, and
     the ``?`` in it refused the call. It stays on a name that means another
-    file without it (one ending in a dot), which must be refused."""
-    real = str(path.resolve())
+    file without it (one ending in a dot), which must be refused.
+
+    A file deleted meanwhile resolves to where Windows keeps it until its last
+    handle closes, and MXC will not start over a denial there. Asked again, the
+    name is free or a new file's, and resolves as any other."""
+    for _ in range(50):
+        real = str(path.resolve())
+        if "\\$Extend\\$Deleted" not in real:
+            break
     plain = re.sub(r"^\\\\\?\\(UNC\\|(?=[A-Za-z]:))", lambda m: r"\\" if m[1] else "", real)
     return Path(plain if ntpath.abspath(plain) == plain else real)
 
@@ -749,19 +756,19 @@ def _anchor() -> dict:
 
 def _compute_anchor() -> dict:
     parent = os.getppid()
-    chain = procid.ancestry_snapshot(parent, depth=5, child=procid.current_identity())
+    chain = procid.ancestry_snapshot(parent, depth=6, child=procid.current_identity())
     blank = {"lane": "", "agent": "", "host_pid": None, "host_key": None}
     if not chain:
         return blank
     launcher = chain[0]
     blank.update(host_pid=launcher.pid, host_key=launcher.key)
     # Looking past our own launcher, see as far as a server without one does:
-    # two more for a host, and for nesting two more again, since an outer
-    # server shows as python under its own launcher.
+    # two more for a host, and for nesting three more again, since an outer
+    # server shows as python under its front, under its own launcher.
     if launcher.image.lower() == _CONSOLE_LAUNCHER:
         above, hosts = chain[1:], chain[1:3]
     else:
-        above = hosts = chain[:3]
+        above, hosts = chain[:4], chain[:3]
     if any(_launcher_name(p.image) in _NESTED_LAUNCHERS for p in above):
         return blank
     token = procid.identity_token(launcher.pid, launcher.key)

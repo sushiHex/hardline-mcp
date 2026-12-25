@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/jobs.py",
+  "before": "\"UPDATE jobs SET verdict = ? WHERE job_id = ? AND state = ?\"",
+  "after": "\"UPDATE jobs SET verdict = ? WHERE job_id = ? AND ? IS NOT NULL\"",
+  "tests": [
+    "tests/test_jobs.py::test_only_a_completed_job_is_rated"
+  ]
+}

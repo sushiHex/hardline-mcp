@@ -64,6 +64,7 @@ class Announcer:
         self.poll_s = poll_s
         self.monotonic = monotonic  # retry deadlines; the clock is for recorded facts
         self.stopped = False  # set once, never cleared: no further notices
+        self.resting = False  # no new notice while a replacement is on offer (``rest``)
         self.outstanding: Optional[tuple[str, datetime]] = None  # (nonce, sent at)
         self._retry_at: Optional[float] = None  # when the outstanding notice is sent again
         self._failures = 0  # unsettled sends of the outstanding notice
@@ -138,6 +139,15 @@ class Announcer:
             self._notes.append(
                 f"{self.transport} notice unsettled ({why}); sent again in {wait:.0f} s"
             )
+
+    def rest(self, resting: bool) -> bool:
+        """Start no notice until told otherwise. False, and nothing changes, while
+        one is out: its receipt is known only here."""
+        with self._lock:
+            if resting and self.outstanding is not None:
+                return False
+            self.resting = resting
+            return True
 
     def state(self) -> Optional[str]:
         with self._lock:
@@ -242,7 +252,7 @@ class Announcer:
         with self._lock:
             # Decided here, under the lock that reserves, and nowhere else: a
             # stop may have been decided while the store was being read.
-            if self.stopped or self.outstanding is not None:
+            if self.stopped or self.resting or self.outstanding is not None:
                 return None
             self.announced |= ids
             self._previous_pointed = dict(self.pointed)

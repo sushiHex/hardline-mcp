@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- not an identity: a finished child's pid can be reused, and cancelling
     -- on a stale pid would kill an unrelated process.
     child_key    TEXT,
+    verdict      TEXT,
     created_at   TEXT NOT NULL,
     started_at   TEXT,
     finished_at  TEXT
@@ -302,7 +303,7 @@ def _bounded(limit, default: int, ceiling: int) -> int:
 # NOT EXISTS cannot add them, so a store created by an earlier version keeps
 # the old shape and every write naming the new column fails.
 _ADDED_COLUMNS = {
-    "jobs": {"child_key": "TEXT", "owner_key": "TEXT"},
+    "jobs": {"child_key": "TEXT", "owner_key": "TEXT", "verdict": "TEXT"},
     "agent_sessions": {"host_pid": "INTEGER", "host_key": "TEXT"},
 }
 
@@ -529,7 +530,7 @@ def _lanes(owned: LaneSpec) -> tuple[str, ...]:
     return tuple(dict.fromkeys(r for r in owned if r))
 
 
-def _lane_clause(owned: tuple[str, ...]) -> tuple[str, tuple]:
+def _lane_clause(owned: tuple[str, ...], column: str = "recipient") -> tuple[str, tuple]:
     """SQL for "this caller may consume this recipient", plus its params.
 
     The rule lives in exactly two forms - this and ``_lane_ackable`` - because
@@ -541,10 +542,10 @@ def _lane_clause(owned: tuple[str, ...]) -> tuple[str, tuple]:
         # A process with no lane owns no lane, so it may consume only bare
         # recipients. Guarded explicitly rather than skipped: an unconditional
         # branch here let any process without a lane ack every session's mail.
-        return " AND instr(recipient, ':') = 0", ()
+        return f" AND instr({column}, ':') = 0", ()
     marks = ", ".join("?" for _ in owned)
     return (
-        f" AND (instr(recipient, ':') = 0 OR recipient IN ({marks}))",
+        f" AND (instr({column}, ':') = 0 OR {column} IN ({marks}))",
         owned,
     )
 

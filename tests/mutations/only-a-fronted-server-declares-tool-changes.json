@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "NotificationOptions(tools_changed=fronted)",
+  "after": "NotificationOptions(tools_changed=True)",
+  "tests": [
+    "tests/test_channel.py::test_initialize_declares_the_channel_and_the_standing_rule"
+  ]
+}

@@ -18,8 +18,10 @@ launching host identities, so a surviving MCP child cannot keep a departed
 host's lanes alive. Explicit declarations support hosts that cannot be inferred.
 
 **It is an editable install, so several code revisions run at once.** A process
-runs whatever the tree said when it *spawned* — forever. Nothing restarts the
-fleet together. Any schema change is therefore a change to a store that older
+runs whatever the tree said when it *spawned* — forever. An idle Claude Code
+session's server is [replaced](session-continuity.md#a-server-that-is-replaced-while-you-work)
+when its branch moves; a busy one's, a Codex one's and one from before that are not,
+and nothing restarts the fleet together. Any schema change is therefore a change to a store that older
 code is still reading and writing, and no coordinated migration is possible.
 
 Schema version 5 adds nullable `jobs.owner_key` and

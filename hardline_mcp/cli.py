@@ -6,16 +6,16 @@ import importlib
 import sys
 
 # command -> module whose main(argv) runs it, imported only when chosen
-_COMMANDS = {"bridge": "bridge", "watch": "watch", "watch-codex": "wake_codex", "report": "report",
-             "dash": "dash"}
+_COMMANDS = {"serve": "front", "bridge": "bridge", "watch": "watch", "watch-codex": "wake_codex",
+             "report": "report", "dash": "dash"}
 
 
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     if not args:
-        from .server import serve
+        from .front import start
 
-        serve()
+        start()
     elif args[0] in _COMMANDS:
         module = importlib.import_module(f".{_COMMANDS[args[0]]}", __package__)
         raise SystemExit(module.main(args[1:]))
