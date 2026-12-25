@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/report.py",
+  "before": "\"verdict\" if rated else \"NULL\"",
+  "after": "\"verdict\"",
+  "tests": [
+    "tests/test_report.py::test_verdicts_on_a_store_without_the_column_are_zero"
+  ]
+}

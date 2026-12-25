@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/jobs.py",
+  "before": "\" AND verdict IS NULL\" + clause,\n                (verdict, job_id, COMPLETED) + lane_params,",
+  "after": "\" AND verdict IS NULL\",\n                (verdict, job_id, COMPLETED),",
+  "tests": [
+    "tests/test_jobs.py::test_only_the_requesting_lane_may_rate"
+  ]
+}

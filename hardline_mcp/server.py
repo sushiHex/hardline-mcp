@@ -2189,12 +2189,20 @@ async def job_status(job_id: str) -> dict:
 
 
 @mcp.tool()
-async def job_result(job_id: str) -> dict:
+async def job_result(
+    job_id: str, verdict: Literal["changed", "confirmed", "wrong"] | None = None
+) -> dict:
     """The terminal result of a finished job, in full and never truncated.
 
     Completion stores the result and a small mailbox notice in one transaction.
     Reading or acknowledging that notice does not remove the result. Lost or
     cancelled jobs may have no result; inspect the returned state and error.
+
+    ``verdict`` records, once, whether a completed job's answer held up, and
+    returns only a confirmation. Give it after checking the answer:
+    ``changed`` (it led to a change you verified), ``confirmed`` (it checked
+    out and changed nothing) or ``wrong`` (its main claim did not hold). As
+    with ``ack``, only a session holding the lane that requested the job may.
     """
     job = await _in_thread(_settled_job, job_id)
     if job is None:
@@ -2205,6 +2213,22 @@ async def job_result(job_id: str) -> dict:
             "error": f"job is {job['state']}, not finished",
             "state": job["state"],
         }
+    if verdict is not None:
+
+        def rate(*, conversation, **held):
+            return jobs.rate(job_id, verdict, **held)
+
+        await _in_thread(_heartbeat)
+        return await _in_thread(_consume, rate)
+
+    rating = {}
+    if "verdict" in job:
+        rating = {"verdict": job["verdict"]}
+    elif job["state"] == jobs.COMPLETED:
+        rating = {
+            "rate": f"after checking it: job_result(job_id={job_id!r}, "
+            "verdict=changed|confirmed|wrong), or leave unrated"
+        }
     hint = (job.get("request") or {}).get("model_hint")
     return {
         "ok": True,
@@ -2214,6 +2238,7 @@ async def job_result(job_id: str) -> dict:
         "error": job.get("error"),
         "started_at": job.get("started_at"),
         "finished_at": job.get("finished_at"),
+        **rating,
         **({"model_hint": hint} if hint else {}),
     }
 
