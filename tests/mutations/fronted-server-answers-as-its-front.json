@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/procid.py",
+  "before": "    if _served_as is not None:\n        return _served_as\n",
+  "after": "",
+  "tests": [
+    "tests/test_front.py::test_a_worker_is_its_front_in_every_record"
+  ]
+}

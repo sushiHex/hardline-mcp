@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/front.py",
+  "before": "            if self.gone or self.owed or not self.ready:\n",
+  "after": "            if self.owed or not self.ready:\n",
+  "tests": [
+    "tests/test_front.py::test_no_server_is_started_for_a_client_that_left"
+  ]
+}

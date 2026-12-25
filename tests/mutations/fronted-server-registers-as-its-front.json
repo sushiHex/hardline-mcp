@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "    own = current_identity()\n    return own if pid is None or pid == own[0] else (pid, process_key(pid))\n",
+  "after": "    own = os.getpid(), current_identity()[1]\n    return own if pid is None or pid == own[0] else (pid, process_key(pid))\n",
+  "tests": [
+    "tests/test_front.py::test_a_worker_is_its_front_in_every_record"
+  ]
+}

@@ -756,19 +756,19 @@ def _anchor() -> dict:
 
 def _compute_anchor() -> dict:
     parent = os.getppid()
-    chain = procid.ancestry_snapshot(parent, depth=5, child=procid.current_identity())
+    chain = procid.ancestry_snapshot(parent, depth=6, child=procid.current_identity())
     blank = {"lane": "", "agent": "", "host_pid": None, "host_key": None}
     if not chain:
         return blank
     launcher = chain[0]
     blank.update(host_pid=launcher.pid, host_key=launcher.key)
     # Looking past our own launcher, see as far as a server without one does:
-    # two more for a host, and for nesting two more again, since an outer
-    # server shows as python under its own launcher.
+    # two more for a host, and for nesting three more again, since an outer
+    # server shows as python under its front, under its own launcher.
     if launcher.image.lower() == _CONSOLE_LAUNCHER:
         above, hosts = chain[1:], chain[1:3]
     else:
-        above = hosts = chain[:3]
+        above, hosts = chain[:4], chain[:3]
     if any(_launcher_name(p.image) in _NESTED_LAUNCHERS for p in above):
         return blank
     token = procid.identity_token(launcher.pid, launcher.key)

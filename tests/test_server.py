@@ -1980,7 +1980,7 @@ def dispatch():
     assert shutting_down.wait(60)  # owes only once the interpreter is exiting
     server._owe(db, job, finish)
 
-def serving(_serve_stdio):
+def serving(_serve_stdio, fronted):
     server._async_executor.submit(dispatch)
     started.wait(30)
 
@@ -2022,7 +2022,7 @@ def dispatch(job):
     served.wait(60)  # hold the only worker past the drain, or it takes the queued job first
     jobs.finish(job, result={"ok": True}, db_path=db)
 
-def serving(_serve_stdio):
+def serving(_serve_stdio, fronted):
     for job in (running, queued):
         slots.acquire()
         server._track_job(db, job, server._async_executor.submit(dispatch, job), slots)

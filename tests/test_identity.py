@@ -623,9 +623,9 @@ def test_codex_threads_under_one_daemon_share_a_host_not_a_lane(monkeypatch):
 
 
 def test_a_hardline_an_agent_child_starts_is_still_nested(monkeypatch):
-    """Two launchers and the outer server sit between a nested hardline and the
-    agent child that started it from its shell: the walk must reach the outer
-    launcher."""
+    """Two launchers, the outer server and its front sit between a nested
+    hardline and the agent child that started it from its shell: the walk must
+    reach the outer launcher."""
     _process_table(
         monkeypatch,
         [
@@ -633,13 +633,25 @@ def test_a_hardline_an_agent_child_starts_is_still_nested(monkeypatch):
             ("pwsh.exe", 10002),
             ("codex.exe", 10003),
             ("python.exe", 10004),
-            ("hardline-mcp.exe", 10005),
-            ("claude.exe", 10006),
+            ("python.exe", 10005),
+            ("hardline-mcp.exe", 10006),
+            ("claude.exe", 10007),
         ],
     )
     assert adapters.parent_agent() is None
     assert adapters.parent_lane_suffix() == ""
     assert adapters.host_identity()["host_pid"] == 10001
+
+
+def test_a_posix_hardline_under_a_fronted_server_is_nested(monkeypatch):
+    """No launcher there: the agent child, its wrapper, the outer server, and
+    the front whose name says what it is."""
+    _process_table(
+        monkeypatch,
+        [("codex", 10001), ("node", 10002), ("python3", 10003), ("hardline-mcp", 10004)],
+    )
+    assert adapters.parent_agent() is None
+    assert adapters.parent_lane_suffix() == ""
 
 
 def test_an_unrecognised_host_leaves_the_launcher_as_host(monkeypatch):

@@ -4,7 +4,9 @@
 
 Set environment variables on the **MCP server registration**. Reconnect after
 changing its environment or updating the editable source; an already-running
-server retains its loaded code. `server_info()` reports the code revision,
+server retains its loaded code, except a Claude Code session's, which
+[is replaced when idle](session-continuity.md#a-server-that-is-replaced-while-you-work).
+`server_info()` reports the code revision,
 package version, module path, database path, limits, write gate, job counts,
 watcher command, and the agent executables a spawn would run. Check
 `code_revision` when confirming an update is loaded: it is the revision the

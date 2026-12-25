@@ -38,6 +38,15 @@ _ERROR_INVALID_PARAMETER = 87
 _ERROR_ACCESS_DENIED = 5
 _kernel32_cache: list = []
 _current_identity: tuple[int, str] | None = None
+_served_as: tuple[int, str] | None = None
+
+
+def serve_as(pid: int, key: str) -> None:
+    """Answer from here on as the process ``(pid, key)``: the front this one works
+    behind (``front``). It is the session in every record, and outlives this
+    process, so what this one registers stays held when another takes its place."""
+    global _served_as
+    _served_as = (pid, key)
 
 
 def current_identity() -> tuple[int, Optional[str]]:
@@ -48,6 +57,8 @@ def current_identity() -> tuple[int, Optional[str]]:
     can become known, but a later failure cannot erase a verified token.
     """
     global _current_identity
+    if _served_as is not None:
+        return _served_as
     pid = os.getpid()
     if _current_identity is None or _current_identity[0] != pid:
         token = process_key(pid)
@@ -506,7 +517,9 @@ def ancestry_snapshot(
     Confirmed identity changes end the walk; failed later probes retain
     already captured identity.
     """
-    current = os.getppid() if pid is None else pid
+    if pid is None:
+        pid = parent_pid_of(_served_as[0]) if _served_as is not None else os.getppid()
+    current = pid
     ancestors: list[Ancestor] = []
     seen: set[int] = set()
     descendant_key = child[1] if child is not None else None
