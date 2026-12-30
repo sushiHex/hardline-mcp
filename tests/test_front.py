@@ -152,7 +152,12 @@ def test_a_new_server_that_answers_as_its_time_runs_out_is_not_taken(client, mon
         def __init__(self, _seconds, strike):
             self.cancel = lambda: None
             self.start = lambda: None
-            self.join = strike
+            self.strike = strike
+
+        def join(self):
+            with monkeypatch.context() as patch:  # about to: once dead, it could take no more
+                patch.setattr(front.subprocess.Popen, "kill", lambda _new: None)
+                self.strike()
 
     client.open()
     client.kind.write_text("new", encoding="utf-8")
