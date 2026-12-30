@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/dash.py",
+  "before": "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+  "after": "ORDER BY created_at DESC LIMIT ?",
+  "tests": [
+    "tests/test_dash.py::test_jobs_of_one_second_are_listed_newest_first"
+  ]
+}

@@ -41,6 +41,11 @@ _TOOLS_CHANGED = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}
 _ROOT = Path(__file__).resolve().parent.parent
 
 
+def encode(session: dict) -> str:
+    """A session, as ``serve --session`` takes it."""
+    return base64.urlsafe_b64encode(json.dumps(session).encode()).decode()
+
+
 def _say(pipe, line: bytes) -> None:
     pipe.write(line)
     pipe.flush()
@@ -72,7 +77,6 @@ class Front:
         self.feeding = threading.Lock()  # held to write to the worker, and to swap it
         self.hello = b""  # the client's initialize, and its initialized
         self.ready = b""
-        self.gone = False  # the client is: nobody would end a new worker
         self.terms: tuple = ()
         self.worker = self._start()
 
@@ -96,7 +100,6 @@ class Front:
                 except OSError:
                     return  # it ended first, and ``run`` ends with it
         with self.feeding, contextlib.suppress(OSError):
-            self.gone = True
             self.worker.stdin.close()
 
     def run(self) -> int:
@@ -122,12 +125,13 @@ class Front:
         """Put a new worker in the old one's place, if one will take it.
 
         An unanswered request belongs to the old worker. One the client sent
-        and saw answered before the offer was over when the worker looked.
+        and saw answered before the offer was over when the worker looked. With
+        the client gone (``feed`` closed the pipe), nobody would end a new one.
         """
         if not self.feeding.acquire(blocking=False):
             return False
         try:
-            if self.gone or self.owed or not self.ready:
+            if self.worker.stdin.closed or self.owed or not self.ready:
                 return False
             try:
                 new = self._start()
@@ -170,8 +174,7 @@ def start() -> None:
     if key is None or not (_ROOT / ".git").exists() or adapters.self_agent() != "claude":
         return main([])
     session = {"anchor": adapters._anchor(), "cwd": os.getcwd(), "pid": pid, "key": key}
-    told = base64.urlsafe_b64encode(json.dumps(session).encode()).decode()
-    argv = [sys.executable, "-m", "hardline_mcp.cli", "serve", "--session", told]
+    argv = [sys.executable, "-m", "hardline_mcp.cli", "serve", "--session", encode(session)]
     front = Front(argv, sys.stdout.buffer)
     threading.Thread(target=front.feed, args=(sys.stdin.buffer,), daemon=True).start()
     try:
@@ -182,18 +185,21 @@ def start() -> None:
 
 
 def main(argv: list[str]) -> None:
-    """``hardline-mcp serve``: the server itself, on this process's own pipes."""
+    """``hardline-mcp serve``: the server itself, on this process's own pipes.
+    A worker, a front's or the bridge's, is told its session rather than looking."""
     parser = argparse.ArgumentParser(
         prog="hardline-mcp serve",
         description="Serve MCP over stdio from this process, which never updates itself.",
     )
     parser.add_argument("--session", help=argparse.SUPPRESS)
     told = parser.parse_args(argv).session
-    if told:
-        session = json.loads(base64.urlsafe_b64decode(told))
+    session = json.loads(base64.urlsafe_b64decode(told)) if told else {}
+    if session:
         os.chdir(session["cwd"])  # only now: see _ROOT
         adapters._session_anchor[:] = [session["anchor"]]
+    fronted = "pid" in session  # the bridge names none: its worker is itself in every record
+    if fronted:
         procid.serve_as(session["pid"], session["key"])
     from . import server
 
-    server.serve(fronted=bool(told))
+    server.serve(fronted=fronted)

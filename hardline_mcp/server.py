@@ -2214,12 +2214,10 @@ async def job_result(
             "state": job["state"],
         }
     if verdict is not None:
-
-        def rate(*, conversation, **held):
-            return jobs.rate(job_id, verdict, **held)
-
         await _in_thread(_heartbeat)
-        return await _in_thread(_consume, rate)
+        return await _in_thread(
+            _consume, lambda conversation, **held: jobs.rate(job_id, verdict, **held)
+        )
 
     rating = {}
     if "verdict" in job:

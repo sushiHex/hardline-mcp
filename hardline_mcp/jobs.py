@@ -39,16 +39,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from .mailbox import (
-    LaneSpec,
-    _bounded,
-    _connect,
-    _default_now,
-    _iso,
-    _lane_ackable,
-    _lane_clause,
-    _lanes,
-)
+from .mailbox import LaneSpec, _bounded, _connect, _default_now, _iso, _lane_ackable
 from .procid import (
     DEAD,
     current_identity,
@@ -301,26 +292,21 @@ def rate(
     with closing(_connect(db_path)) as conn:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            mine = _lanes(owned(conn) if callable(owned) else owned)
-            clause, lane_params = _lane_clause(mine, "requester")
-            conn.execute(
-                "UPDATE jobs SET verdict = ? WHERE job_id = ? AND state = ?"
-                " AND verdict IS NULL" + clause,
-                (verdict, job_id, COMPLETED) + lane_params,
-            )
+            mine = owned(conn) if callable(owned) else owned
             row = conn.execute(
                 "SELECT state, requester, verdict FROM jobs WHERE job_id = ?", (job_id,)
             ).fetchone()
-    if row is None:
-        error = f"no job {job_id!r}"
-    elif row["state"] != COMPLETED:
-        error = f"job is {row['state']}; only a completed job can be rated"
-    elif not _lane_ackable(row["requester"], mine):
-        error = f"job was requested by {row['requester']!r}, which this session does not hold"
-    elif row["verdict"] != verdict:
-        error = f"job is already rated {row['verdict']!r}"
-    else:
-        return {"ok": True, "job_id": job_id, "verdict": verdict}
+            if row is None:
+                error = f"no job {job_id!r}"
+            elif row["state"] != COMPLETED:
+                error = f"job is {row['state']}; only a completed job can be rated"
+            elif not _lane_ackable(row["requester"], mine):
+                error = f"job was requested by {row['requester']!r}, which this session does not hold"
+            elif row["verdict"] not in (None, verdict):
+                error = f"job is already rated {row['verdict']!r}"
+            else:
+                conn.execute("UPDATE jobs SET verdict = ? WHERE job_id = ?", (verdict, job_id))
+                return {"ok": True, "job_id": job_id, "verdict": verdict}
     return {"ok": False, "error": error}
 
 

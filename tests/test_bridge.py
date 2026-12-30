@@ -268,6 +268,14 @@ def test_a_session_named_by_newer_code_is_accepted(tmp_path):
     assert read == newer
 
 
+def test_no_request_says_which_process_its_server_is(tmp_path, monkeypatch):
+    """Not through a bridge on older code either, which passes on all it was sent."""
+    told = []
+    monkeypatch.setattr(bridge.front, "main", told.extend)
+    bridge.main(["--worker", bridge.encode(session(tmp_path, pid=4242, key="k"))])
+    assert told == ["--session", bridge.encode(session(tmp_path))]
+
+
 def test_the_token_is_made_once(home):
     first = bridge.token()
     assert len(first) >= 32 and bridge.token() == first

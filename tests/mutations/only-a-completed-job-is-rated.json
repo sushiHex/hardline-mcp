@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/jobs.py",
-  "before": "\"UPDATE jobs SET verdict = ? WHERE job_id = ? AND state = ?\"",
-  "after": "\"UPDATE jobs SET verdict = ? WHERE job_id = ? AND ? IS NOT NULL\"",
+  "before": "            elif row[\"state\"] != COMPLETED:\n                error = f\"job is {row['state']}; only a completed",
+  "after": "            elif False:\n                error = f\"job is {row['state']}; only a completed",
   "tests": [
     "tests/test_jobs.py::test_only_a_completed_job_is_rated"
   ]
