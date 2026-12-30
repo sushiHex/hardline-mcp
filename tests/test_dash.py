@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 import pytest
 
@@ -200,8 +201,19 @@ def test_traffic_is_split_by_the_agent_that_placed_the_call(tmp_path):
     assert dash.state(db)["traffic_unanswered"][-1] == 2  # only the calls nobody answered
 
 
-def test_no_refresh_walks_the_whole_mail_table(tmp_path, monkeypatch):
-    """The page refreshes every few seconds, and the mail is never deleted.
+def test_jobs_of_one_second_are_listed_newest_first(tmp_path):
+    db, now = tmp_path / "mb.db", datetime.now(timezone.utc)
+    for label in ("older", "newer"):
+        job = jobs.create(
+            agent="codex", requester="claude:x", label=label, request={}, db_path=db, now_fn=lambda: now
+        )
+        jobs.mark_running(job, db_path=db)
+    jobs.finish(job, result={"ok": True}, db_path=db)
+    assert [j["label"] for j in dash.state(db)["jobs"]] == ["newer", "older"]
+
+
+def test_no_refresh_walks_the_mail_or_the_jobs(tmp_path, monkeypatch):
+    """The page refreshes every few seconds, and neither is ever deleted.
     Only the newest calls are read from the table itself, from its end."""
     db = _store(tmp_path)
     asked, connect = [], sqlite3.connect
@@ -216,9 +228,9 @@ def test_no_refresh_walks_the_whole_mail_table(tmp_path, monkeypatch):
     monkeypatch.undo()
     with sqlite3.connect(db) as conn:
         walks = [
-            sql for sql in asked if sql.startswith("SELECT") and "FROM messages" in sql
+            sql for sql in asked if sql.startswith("SELECT")
             for step in conn.execute(f"EXPLAIN QUERY PLAN {sql}")
-            if step[3] in ("SCAN messages", "SCAN TABLE messages")
+            if step[3].replace("TABLE ", "") in ("SCAN messages", "SCAN jobs")
         ]
     conn.close()
     assert len(walks) == 1 and "ORDER BY id DESC LIMIT" in walks[0], walks

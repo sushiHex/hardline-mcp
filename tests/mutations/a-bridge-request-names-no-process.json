@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "            return {\"anchor\": anchor, \"cwd\": cwd, \"env\": env}\n",
+  "after": "            return session\n",
+  "tests": [
+    "tests/test_bridge.py::test_no_request_says_which_process_its_server_is"
+  ]
+}

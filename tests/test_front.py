@@ -19,7 +19,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import Implementation
 
 import hardline_mcp
-from hardline_mcp import adapters, announce, channel, claude_inbox, front, hints, mailbox, procid, server, sessions
+from hardline_mcp import adapters, announce, claude_inbox, front, hints, mailbox, procid, server, sessions
 
 # A worker whose behaviour is the text of a file, read when it starts.
 _WORKER = """
@@ -48,7 +48,7 @@ for line in sys.stdin:
         say(id=id, result=kind)
         if method == "offer":
             say(method="notifications/hardline/replaceable")
-if kind == "offers-last":
+if open(sys.argv[1], encoding="utf-8").read() == "offers-last":  # said after it started
     say(method="notifications/hardline/replaceable")
 """
 
@@ -185,15 +185,14 @@ def test_a_client_that_leaves_ends_the_server(client):
     assert client.code == [0]
 
 
-def test_no_server_is_started_for_a_client_that_left(tmp_path):
+def test_no_server_is_started_for_a_client_that_left(client):
     """Nobody would ever end it. The offer was already on its way."""
-    client = Client(tmp_path)
     client.kind.write_text("offers-last", encoding="utf-8")
     client.ask("initialize")
     client.say("notifications/initialized")
     client.mine.close()
+    assert not client.took()
     client.runner.join(30)
-    client.front.worker.kill()
     assert client.code == [0]
 
 
@@ -250,15 +249,7 @@ def idle(monkeypatch, tmp_path):
     monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "c0nversation")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "shop"))
-    adapters.reset_claimed_lanes()
-    server._registration_failure.clear()
-    yield tmp_path / "mb.db"
-    adapters.reset_claimed_lanes()
-    server._registration_failure.clear()
-
-
-def _claimed(monkeypatch):
-    monkeypatch.setattr(adapters, "claimed_lanes", lambda: ("review",))
+    return tmp_path / "mb.db"
 
 
 @pytest.mark.parametrize(

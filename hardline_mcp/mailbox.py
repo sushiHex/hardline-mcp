@@ -181,6 +181,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 CREATE INDEX IF NOT EXISTS jobs_state_idx ON jobs (state, created_at);
 CREATE INDEX IF NOT EXISTS jobs_requester_idx ON jobs (requester, created_at);
+-- Dash again: what finished lately. Without it, that reads past every stored result.
+CREATE INDEX IF NOT EXISTS jobs_finished_idx ON jobs (finished_at);
 
 -- Identity was the one thing here with no durable record. Jobs and messages
 -- both survive a restart; the SESSION that owns a lane existed only as a
@@ -530,7 +532,7 @@ def _lanes(owned: LaneSpec) -> tuple[str, ...]:
     return tuple(dict.fromkeys(r for r in owned if r))
 
 
-def _lane_clause(owned: tuple[str, ...], column: str = "recipient") -> tuple[str, tuple]:
+def _lane_clause(owned: tuple[str, ...]) -> tuple[str, tuple]:
     """SQL for "this caller may consume this recipient", plus its params.
 
     The rule lives in exactly two forms - this and ``_lane_ackable`` - because
@@ -542,10 +544,10 @@ def _lane_clause(owned: tuple[str, ...], column: str = "recipient") -> tuple[str
         # A process with no lane owns no lane, so it may consume only bare
         # recipients. Guarded explicitly rather than skipped: an unconditional
         # branch here let any process without a lane ack every session's mail.
-        return f" AND instr({column}, ':') = 0", ()
+        return " AND instr(recipient, ':') = 0", ()
     marks = ", ".join("?" for _ in owned)
     return (
-        f" AND (instr({column}, ':') = 0 OR {column} IN ({marks}))",
+        f" AND (instr(recipient, ':') = 0 OR recipient IN ({marks}))",
         owned,
     )
 
