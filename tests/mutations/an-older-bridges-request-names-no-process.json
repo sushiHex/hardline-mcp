@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "encode(decode(args.worker))",
+  "after": "args.worker",
+  "tests": [
+    "tests/test_bridge.py::test_no_request_says_which_process_its_server_is"
+  ]
+}

@@ -29,7 +29,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import adapters, procid
+from . import adapters, front, procid
+from .front import _ROOT, encode
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8766
@@ -38,9 +39,6 @@ SESSION_HEADER = "x-hardline-session"
 HOST_POLL_S = 5.0
 START_WAIT_S = 7.0  # Codex gives the helper 10
 ANSWER_S = 5.0
-# Where a worker starts. `python -m` imports from its starting folder first, so
-# starting in the session's would let a repository supply the worker's modules.
-_ROOT = Path(__file__).resolve().parent.parent
 _ANCHOR = {"lane": str, "agent": str, "host_pid": int, "host_key": (str, type(None))}
 
 
@@ -71,10 +69,6 @@ def _is_setting(name: str) -> bool:
     return name.startswith("HARDLINE_") or name == "CODEX_HOME"
 
 
-def encode(session: dict) -> str:
-    return base64.urlsafe_b64encode(json.dumps(session).encode()).decode()
-
-
 def decode(value: str | bytes) -> dict:
     """The session a request names; ValueError if it is not one."""
     session = json.loads(base64.urlsafe_b64decode(value))
@@ -87,7 +81,8 @@ def decode(value: str | bytes) -> dict:
             and isinstance(env, dict)
             and all(_is_setting(name) and isinstance(env[name], str) for name in env)
         ):
-            return session
+            # Nothing else: a pid here would have the worker answer as that process.
+            return {"anchor": anchor, "cwd": cwd, "env": env}
     except (KeyError, TypeError):
         pass
     raise ValueError("not a hardline session")
@@ -386,17 +381,6 @@ def serve(port: int) -> int:
     return 0
 
 
-def _worker(value: str) -> int:
-    """An ordinary stdio server, told who it serves rather than looking."""
-    from . import server
-
-    session = decode(value)
-    os.chdir(session["cwd"])  # only now: see _ROOT
-    adapters._session_anchor[:] = [session["anchor"]]
-    server.serve()
-    return 0
-
-
 def _setting(text: str) -> tuple[str, str]:
     name, separator, value = text.partition("=")
     if not separator or not _is_setting(name):
@@ -418,8 +402,8 @@ def main(argv: list[str] | None = None) -> int:
         help="with --headers: a HARDLINE_* setting, or CODEX_HOME, for this session's server",
     )
     args = parser.parse_args(argv)
-    if args.worker:
-        return _worker(args.worker)
+    if args.worker:  # read again: a bridge on older code passes on all it was sent
+        return front.main(["--session", encode(decode(args.worker))])
     if args.headers:
         return print_headers(args.port, dict(args.env))
     return install(args.port) if args.install else serve(args.port)

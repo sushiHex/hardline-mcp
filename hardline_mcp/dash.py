@@ -150,7 +150,7 @@ def _snapshot(db: Path, since: str) -> dict:
                 "SELECT job_id, agent, requester, label, state, owner_pid, owner_key, child_pid,"
                 " child_key, created_at, started_at, finished_at FROM jobs"
                 f" WHERE state IN ({marks}) OR finished_at >= ?"
-                " ORDER BY created_at DESC LIMIT ?",
+                " ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (*sorted(ACTIVE_STATES), since, JOBS_SHOWN),
             ),
         }

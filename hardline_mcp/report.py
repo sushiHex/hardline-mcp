@@ -228,13 +228,9 @@ def _verdicts(outcomes: list, *, probe: Callable) -> list:
     for row in outcomes:
         if row["state"] in ACTIVE_STATES and probe(row["owner_pid"], row["owner_key"]) != DEAD:
             continue  # still at it; with its owner dead it is lost, recorded or not
-        if row["reported"]:
-            key = (row["agent"], str(row["reported"]), "reported")
-        elif row["requested"]:
-            key = (row["agent"], str(row["requested"]), "requested")
-        else:
-            key = (row["agent"], None, "unknown")
-        counts = entries.setdefault(key, Counter())
+        source = next((s for s in ("reported", "requested") if row[s]), "unknown")
+        model = None if source == "unknown" else str(row[source])
+        counts = entries.setdefault((row["agent"], model, source), Counter())
         if row["state"] == COMPLETED:
             counts["completed"] += 1
             counts[row["verdict"]] += 1
