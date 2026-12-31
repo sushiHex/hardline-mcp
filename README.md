@@ -277,3 +277,6 @@ See [Repository Guidelines](AGENTS.md) for contributor conventions and
 
 MIT. See [LICENSE](LICENSE). Companion project:
 [vram-mcp](https://github.com/sushiHex/vram-mcp).
+
+<!-- Proof of ownership for the official MCP registry, which reads it on PyPI.
+mcp-name: io.github.sushiHex/hardline-mcp -->
