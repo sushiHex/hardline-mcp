@@ -1,12 +1,12 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-fancy-pypi-readme>=22.5"]
 build-backend = "hatchling.build"
 
 [project]
 name = "hardline-mcp"
-version = "0.6.2"
+version = "0.7.0"
 description = "MCP server for inter-agent messaging between Claude Code, Hermes, and Codex."
-readme = "README.md"
+dynamic = ["readme"]  # README.md with its relative links made absolute, below
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [{ name = "sushiHex" }]
@@ -44,6 +44,31 @@ Issues = "https://github.com/sushiHex/hardline-mcp/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["hardline_mcp"]
+
+# Without this the sdist carries everything git tracks. README.md, LICENSE and
+# pyproject.toml are added by hatchling.
+[tool.hatch.build.targets.sdist]
+only-include = ["hardline_mcp"]
+
+# PyPI's page cannot resolve the README's relative links, images or anchors.
+# The build points them at this version's tag; README.md stays relative.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(src|srcset)="(?!https?://)([^"]+)"'
+replacement = '\1="https://raw.githubusercontent.com/sushiHex/hardline-mcp/v$HFPR_VERSION/\2"'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\(#'
+replacement = '](https://github.com/sushiHex/hardline-mcp/tree/v$HFPR_VERSION#'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://)'
+replacement = '](https://github.com/sushiHex/hardline-mcp/blob/v$HFPR_VERSION/'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
