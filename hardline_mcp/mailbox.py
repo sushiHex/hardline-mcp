@@ -826,15 +826,14 @@ def recipients(*, db_path: Optional[Path] = None) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def senders(*, db_path: Optional[Path] = None) -> list[str]:
-    """Distinct sender names the mailbox has seen."""
+def senders(*, db_path: Optional[Path] = None) -> list[dict]:
+    """Every sender name the mailbox has seen, dated by its newest message."""
     with closing(_connect(db_path)) as conn:
-        return [
-            r[0]
-            for r in conn.execute(
-                "SELECT DISTINCT sender FROM messages ORDER BY sender"
-            ).fetchall()
-        ]
+        rows = conn.execute(
+            "SELECT sender, MAX(created_at) AS newest FROM messages"
+            " GROUP BY sender ORDER BY sender"
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def peek(message_id: int, *, db_path: Optional[Path] = None) -> Optional[dict]:

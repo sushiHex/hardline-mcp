@@ -2041,6 +2041,99 @@ async def test_list_agents_separates_live_sessions_from_mailbox_history(
     assert "1 lane(s)" in listing["unheld_lanes_note"]
 
 
+@pytest.fixture
+def aged(codex_session):
+    """Send mail dated some days ago, to the store ``list_agents`` reads."""
+
+    def send(days, to, sender="claude"):
+        now_fn = Clock(mailbox._default_now())
+        now_fn.tick(-days * 86400)
+        return mailbox.send(sender, to, "x", db_path=codex_session, now_fn=now_fn)["message_id"]
+
+    return send
+
+
+def _observed(listing):
+    return [e["recipient"] for e in listing["observed_recipients"]]
+
+
+@pytest.mark.anyio
+async def test_list_agents_counts_the_old_names_it_leaves_out(codex_session, aged):
+    """Two thirds of every reply was names of sessions long gone. Left out
+    silently, one that still holds mail would read as a name never used."""
+    for name in ("codex:gone", "codex:gone", "claude:gone", "codex:read"):
+        last = aged(8, name)
+    assert mailbox.ack(last, owned=["codex:read"], db_path=codex_session)["ok"]
+    aged(6, "codex:recent")
+
+    listing = await server.list_agents()
+    assert _observed(listing) == ["codex:recent"]
+    omitted = listing["observed_omitted"]
+    assert "history=true" in omitted.pop("note")
+    assert omitted == {"recipients": 3, "with_unread": 2, "unread": 3, "senders": 0}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "name, days",
+    [("codex:held", 8), ("codex", 8), ("codex:recent", 6)],
+    ids=["held", "bare", "recent"],
+)
+async def test_list_agents_keeps_a_name_somebody_could_still_need(aged, name, days):
+    aged(days, name)
+    await server.register_session(label="held")
+
+    listing = await server.list_agents()
+    assert _observed(listing) == [name]
+    assert "observed_omitted" not in listing
+
+
+@pytest.mark.anyio
+async def test_list_agents_dates_a_sender_by_its_latest_message(aged):
+    """Senders alone left out are still said to be."""
+    for days, sender in ((8, "claude:gone"), (6, "claude:back"), (8, "claude:back")):
+        aged(days, "codex", sender)
+
+    listing = await server.list_agents()
+    assert listing["observed_senders"] == ["claude:back"]
+    assert listing.get("observed_omitted", {}).get("senders") == 1
+
+
+@pytest.mark.anyio
+async def test_list_agents_shows_the_old_mail_of_a_name_that_wrote_lately(aged):
+    """Left out, its backlog would be hidden behind a name seen to be in use."""
+    aged(8, "codex:review")
+    aged(1, "claude", "codex:review")
+
+    listing = await server.list_agents()
+    unread = {e["recipient"]: e["unread"] for e in listing["observed_recipients"]}
+    assert unread == {"claude": 1, "codex:review": 1}
+
+
+@pytest.mark.anyio
+async def test_list_agents_lists_every_name_on_request(aged):
+    aged(8, "codex:gone", "claude:gone")
+    aged(6, "codex", "claude")
+
+    listing = await server.list_agents(history=True)
+    assert _observed(listing) == ["codex", "codex:gone"]
+    gone = listing["observed_recipients"][1]
+    assert (gone["total"], gone["unread"], gone["registered_holder"]) == (1, 1, False)
+    assert listing["observed_senders"] == ["claude", "claude:gone"]
+    assert "observed_omitted" not in listing
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("history", [False, True])
+async def test_the_unheld_note_counts_lanes_shown_or_not(aged, history):
+    aged(8, "codex:gone")
+    aged(6, "codex:recent")
+
+    listing = await server.list_agents(history=history)
+    assert listing["unheld_lanes_note"].startswith("2 lane(s) ")
+    assert "below" not in listing["unheld_lanes_note"]
+
+
 @pytest.mark.anyio
 async def test_registration_recovers_if_the_row_goes_missing(codex_session):
     """Registration must be self-healing, not once-per-process.

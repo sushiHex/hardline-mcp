@@ -29,6 +29,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import Future
+from datetime import timedelta
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -1183,8 +1184,13 @@ async def inbox(
     return response
 
 
+# How long list_agents shows a name nobody holds after its newest message. Most
+# names in a store are of departed sessions, and every session reads the reply.
+_NAME_SHOWN = timedelta(days=7)
+
+
 @mcp.tool()
-async def list_agents() -> dict:
+async def list_agents(history: bool = False) -> dict:
     """Who can be addressed, what names carry traffic, and who YOU are.
 
     ``agents`` lists supported names. ``you`` describes this server's identity;
@@ -1192,7 +1198,8 @@ async def list_agents() -> dict:
     ``live_sessions`` includes registered sessions not known to be dead. Check
     each entry's ``liveness``: unknown means a probe could not verify identity
     and blocks takeover. ``observed_recipients`` and ``observed_senders`` are
-    message history, not proof that a session is available.
+    message history, not proof that a session is available; old names without a
+    registered holder are only counted (``observed_omitted``) unless ``history=true``.
 
     Check ``registration_warning`` and ``contested_lanes`` before relying on a
     lane. Qualified mail requires an uncontested durable grant to consume.
@@ -1221,6 +1228,19 @@ async def list_agents() -> dict:
     for session in live:
         for lane in session["lanes"]:
             live_lanes[lane] = live_lanes.get(lane, 0) + 1
+
+    # Used lately either way: a name that wrote yesterday may have old mail unread.
+    cutoff = mailbox._iso(mailbox._default_now() - _NAME_SHOWN)
+    active = {e["recipient"] for e in observed if e["newest"] >= cutoff}
+    active |= {s["sender"] for s in seen_senders if s["newest"] >= cutoff}
+
+    def shown(name: str) -> bool:
+        # A bare name is shared, so no session's exit retires it.
+        return history or ":" not in name or name in live_lanes or name in active
+
+    recipients = [e for e in observed if shown(e["recipient"])]
+    senders = [s["sender"] for s in seen_senders if shown(s["sender"])]
+    left_out = [e for e in observed if not shown(e["recipient"])]
 
     unheld = 0
     for entry in observed:
@@ -1291,8 +1311,8 @@ async def list_agents() -> dict:
         "agents": list(adapters.known_agents()),
         "you": you,
         "live_sessions": live,
-        "observed_recipients": observed,
-        "observed_senders": seen_senders,
+        "observed_recipients": recipients,
+        "observed_senders": senders,
         "recipient_syntax": (
             "'<agent>' is a shared mailbox with one consumable copy per message; "
             "'<agent>:<lane>' addresses a particular lane. inbox('<agent>') reads "
@@ -1301,10 +1321,21 @@ async def list_agents() -> dict:
             "consume it. A later successful claimant inherits that name's backlog."
         ),
     }
+    if left_out or len(senders) < len(seen_senders):
+        result["observed_omitted"] = {
+            "recipients": len(left_out),
+            "with_unread": sum(e["unread"] > 0 for e in left_out),
+            "unread": sum(e["unread"] for e in left_out),
+            "senders": len(seen_senders) - len(senders),
+            "note": (
+                "Names no registered session holds, with no message in the last "
+                f"{_NAME_SHOWN.days} days. list_agents(history=true) lists them."
+            ),
+        }
     if unheld:
         result["unheld_lanes_note"] = (
-            f"{unheld} lane(s) below hold unread mail and have no registered "
-            "holder. Older servers or failed registrations may be absent. "
+            f"{unheld} lane(s) in the message history hold unread mail and have "
+            "no registered holder. Older servers or failed registrations may be absent. "
             "Unknown liveness is retained and blocks takeover; absence alone "
             "does not grant ownership. Only a holder of that exact lane may "
             "consume its mail."
@@ -2140,7 +2171,7 @@ async def history(
             response["hint"] = (
                 f"{agent!r} is not a known agent and has no messages; "
                 f"addressable agents are {sorted(known)}. "
-                "Call list_agents() for the names actually in use."
+                "Call list_agents(history=true) for every name in use."
             )
     return response
 

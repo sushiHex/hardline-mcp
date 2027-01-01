@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        return history or \":\" not in name or name in live_lanes or name in active\n",
+  "after": "        return True\n",
+  "tests": [
+    "tests/test_sessions.py::test_list_agents_counts_the_old_names_it_leaves_out",
+    "tests/test_sessions.py::test_list_agents_dates_a_sender_by_its_latest_message"
+  ]
+}
