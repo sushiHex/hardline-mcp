@@ -22,6 +22,7 @@ import argparse
 import functools
 import json
 import re
+import socketserver
 import sqlite3
 import sys
 import threading
@@ -365,6 +366,11 @@ def _handler(db_path: Optional[Path]) -> type:
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False  # on Windows SO_REUSEADDR lets another process take the port
+
+    def server_bind(self):
+        # Not HTTPServer's: it looks the address up by name, which can take many seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 def serve(db_path: Optional[Path] = None, port: int = DEFAULT_PORT) -> ThreadingHTTPServer:

@@ -1,10 +1,10 @@
-# The per-push gate, as three independent jobs that run side by side:
+# The per-push gate, as independent jobs that run side by side:
 #   test          ubuntu + windows + macos (process identity is probed three
 #                 different ways, the codex-discovery path handling is
 #                 Windows-specific, and the subprocess adapters differ subtly
 #                 across OSes) on the supported Python floor and the current
 #                 release, in parallel workers.
-#   mutations     the regression catalog (tests/mutations/), once.
+#   mutations     the regression catalog (tests/mutations/), once, in shares.
 #   codex-sandbox hardline's read-only pin under Codex's own sandbox, live.
 name: ci
 
@@ -55,7 +55,11 @@ jobs:
         # headless test drives the installed console script over MCP.
         run: python -c "import hardline_mcp.server as s; assert s.mcp.name == 'hardline-mcp'; print('OK')"
 
-  mutations:
+  mutations-share:
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4]  # only how many: the step below numbers them
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -68,7 +72,17 @@ jobs:
       - name: Install
         run: pip install -e ".[dev,codex-watch]"
       - name: Check regression mutations
-        run: python scripts/mutate.py
+        run: python scripts/mutate.py --share ${{ strategy.job-index }}/${{ strategy.job-total }}
+
+  # The check branch protection requires. always(): it would otherwise be skipped
+  # when a share fails or is cancelled, and a skipped check counts as passed.
+  mutations:
+    needs: mutations-share
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.mutations-share.result }}" = success
 
   # Live: hardline's read-only pin under Codex's own sandbox - bubblewrap and
   # Seatbelt. `codex sandbox` needs no model and no login, and every secret it

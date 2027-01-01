@@ -5,12 +5,12 @@ import time
 
 import pytest
 
-from hardline_mcp import adapters, mailbox, sessions, server
+from hardline_mcp import adapters, jobs, mailbox, server, sessions
+from test_mailbox import sql
 
 
 @pytest.mark.parametrize("explicit", [False, True])
-def test_acquisition_serializes_check_and_write(tmp_path, monkeypatch, explicit):
-    db = tmp_path / "mb.db"
+def test_acquisition_serializes_check_and_write(monkeypatch, explicit, db):
     monkeypatch.setattr(sessions, "instance_state", lambda *args: "alive")
     monkeypatch.setattr(sessions, "process_key", lambda pid: str(pid))
     original = sessions._refusal
@@ -39,8 +39,7 @@ def test_acquisition_serializes_check_and_write(tmp_path, monkeypatch, explicit)
 
 
 @pytest.mark.anyio
-async def test_refused_registration_cannot_consume(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_refused_registration_cannot_consume(monkeypatch, own_store):
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "shared")
     monkeypatch.setattr(sessions, "instance_state", lambda *args: "alive")
@@ -58,12 +57,8 @@ async def test_refused_registration_cannot_consume(monkeypatch, tmp_path):
 @pytest.mark.anyio
 @pytest.mark.parametrize("operation", ["ack", "read_batch"])
 async def test_consumption_rechecks_conflict_after_preflight(
-    monkeypatch, tmp_path, operation
+    monkeypatch, operation, db, own_store
 ):
-    from hardline_mcp import jobs
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "shared")
     monkeypatch.setattr(sessions, "instance_state", lambda *args: "alive")
@@ -75,12 +70,7 @@ async def test_consumption_rechecks_conflict_after_preflight(
         job_id = jobs.create(
             agent="claude", requester="codex:shared", label=None, request={}
         )
-        with mailbox._connect(db) as conn:
-            conn.execute(
-                "UPDATE jobs SET owner_pid = ? WHERE job_id = ?",
-                (os.getpid() + 10000, job_id),
-            )
-            conn.commit()
+        sql(db, "UPDATE jobs SET owner_pid = ? WHERE job_id = ?", (os.getpid() + 10000, job_id))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(mailbox, operation, introduce_conflict)
@@ -94,9 +84,8 @@ async def test_consumption_rechecks_conflict_after_preflight(
 
 @pytest.mark.anyio
 async def test_missing_grant_cannot_be_consumed_from_local_identity(
-    monkeypatch, tmp_path
+    monkeypatch, own_store
 ):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     adapters.claim_lane("shared")
     server._announce_self()
@@ -114,9 +103,8 @@ async def test_missing_grant_cannot_be_consumed_from_local_identity(
 
 @pytest.mark.anyio
 async def test_missing_grant_recovers_without_waiting_for_heartbeat(
-    monkeypatch, tmp_path
+    monkeypatch, own_store
 ):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     adapters.claim_lane("shared")
     server._announce_self()
@@ -133,10 +121,7 @@ async def test_missing_grant_recovers_without_waiting_for_heartbeat(
     assert second["remaining"] == 0
 
 
-def test_automatic_registration_respects_unregistered_work(monkeypatch, tmp_path):
-    from hardline_mcp import jobs
-
-    db = tmp_path / "mb.db"
+def test_automatic_registration_respects_unregistered_work(db):
     jobs.create(
         agent="claude", requester="codex:shared", label=None, request={}, db_path=db
     )
@@ -147,8 +132,7 @@ def test_automatic_registration_respects_unregistered_work(monkeypatch, tmp_path
     assert result["contested"] == ["codex:shared"]
 
 
-def test_refused_retained_lane_rolls_back_entire_claim(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
+def test_refused_retained_lane_rolls_back_entire_claim(monkeypatch, db):
     monkeypatch.setattr(sessions, "instance_state", lambda *args: "alive")
     sessions.register(
         agent="codex", lane="codex:other", pid=os.getpid() + 10000, db_path=db
@@ -163,12 +147,8 @@ def test_refused_retained_lane_rolls_back_entire_claim(monkeypatch, tmp_path):
 
 @pytest.mark.anyio
 async def test_existing_grant_cannot_consume_after_foreign_work_appears(
-    monkeypatch, tmp_path
+    monkeypatch, db, own_store
 ):
-    from hardline_mcp import jobs
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "shared")
     monkeypatch.setattr(sessions, "instance_state", lambda *args: "alive")
@@ -177,12 +157,7 @@ async def test_existing_grant_cannot_consume_after_foreign_work_appears(
     job_id = jobs.create(
         agent="claude", requester="codex:shared", label=None, request={}
     )
-    with mailbox._connect(db) as conn:
-        conn.execute(
-            "UPDATE jobs SET owner_pid = ? WHERE job_id = ?",
-            (os.getpid() + 10000, job_id),
-        )
-        conn.commit()
+    sql(db, "UPDATE jobs SET owner_pid = ? WHERE job_id = ?", (os.getpid() + 10000, job_id))
     # Consumption honors the same live-work guard even before the next refresh.
     assert sessions.granted(["codex:shared"]) == ()
     server._announce_self()

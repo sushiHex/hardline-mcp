@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from hardline_mcp import mailbox, watch
+from hardline_mcp import adapters, mailbox, watch
 
 
 pytestmark = pytest.mark.skipif(
@@ -112,15 +112,13 @@ class Host:
             time.sleep(0.2)
 
 
-def test_codex_idle_busy_isolation_stop_and_restart(tmp_path, monkeypatch):
+def test_codex_idle_busy_isolation_stop_and_restart(tmp_path, db, own_store):
     websockets = pytest.importorskip("websockets.sync.client")
     from hardline_mcp.wake_codex import CodexWake
 
     executable = shutil.which("codex")
     if not executable:
         pytest.skip("Codex CLI is unavailable")
-    db = tmp_path / "mailbox.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     with contextlib.closing(mailbox._connect(db)):
         pass
     with socket.socket() as reservation:
@@ -319,12 +317,10 @@ def test_codex_idle_busy_isolation_stop_and_restart(tmp_path, monkeypatch):
         print("Codex busy, isolation, stopped watcher and restart controls passed")
 
 
-def test_claude_monitor_idle_isolation_and_stop(tmp_path, monkeypatch):
+def test_claude_monitor_idle_isolation_and_stop(tmp_path, db, own_store):
     executable = shutil.which("claude")
     if not executable:
         pytest.skip("Claude Code CLI is unavailable")
-    db = tmp_path / "mailbox.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     config = {
         "mcpServers": {
             "hardline": {
@@ -466,7 +462,7 @@ def test_claude_monitor_idle_isolation_and_stop(tmp_path, monkeypatch):
             process.stdin.close()
 
 
-def test_codex_queue_wake_end_to_end(tmp_path, monkeypatch):
+def test_codex_queue_wake_end_to_end(tmp_path, db, own_store):
     """Nothing bound by hand: hardline, spawned by Codex as its MCP server,
     learns the thread from its own tool calls and wakes it with `codex queue`.
 
@@ -477,8 +473,6 @@ def test_codex_queue_wake_end_to_end(tmp_path, monkeypatch):
     executable = shutil.which("codex")
     if not executable:
         pytest.skip("Codex CLI is unavailable")
-    db = tmp_path / "mailbox.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     with contextlib.closing(mailbox._connect(db)):
         pass
     with socket.socket() as reservation:
@@ -488,8 +482,6 @@ def test_codex_queue_wake_end_to_end(tmp_path, monkeypatch):
     lane = "codex:queue-probe"
     # Isolated as #42 isolates ask_codex: the user's own servers and
     # connectors stay out, so nothing but hardline can stall or answer.
-    from hardline_mcp import adapters
-
     configured, run = adapters._codex_mcp_servers(executable, None, str(tmp_path))
     assert configured is not None, run
     params = {

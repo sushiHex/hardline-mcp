@@ -292,6 +292,7 @@ def test_the_helper_names_its_session_and_starts_a_bridge_that_is_down(tmp_path,
     up = []
     monkeypatch.setattr(bridge, "_listening", lambda port: bool(up))
     monkeypatch.setattr(bridge, "_run_task", lambda: up.append("started"))
+    monkeypatch.setattr(bridge, "START_WAIT_S", 0.1)  # waited out only if none is started
     argv = ["--headers", "--env", "HARDLINE_DB=C:/a=b"]
     assert bridge.main(argv) == bridge.main(argv) == 0
     assert up == ["started"]  # and one that is up is left alone
@@ -305,6 +306,7 @@ def test_the_helper_names_its_session_and_starts_a_bridge_that_is_down(tmp_path,
 @pytest.mark.parametrize("agent", ["", "claude"])
 def test_the_helper_refuses_a_caller_that_is_not_codex(monkeypatch, capsys, agent):
     monkeypatch.setattr(adapters, "_compute_anchor", lambda: {**ANCHOR, "agent": agent})
+    monkeypatch.setattr(bridge, "START_WAIT_S", 0.1)  # waited out only if it is not refused
     assert bridge.main(["--headers"]) == 1
     assert not capsys.readouterr().out
 

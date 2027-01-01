@@ -19,11 +19,11 @@ python scripts/mutate.py [case ...] [--jobs N]  # regression mutations (tests/mu
 hardline-mcp report [--db PATH]                 # read-only audit of a store (report.py)
 ```
 
-No linter or formatter is configured. CI (`.github/workflows/ci.yml`) runs three
-jobs side by side: the suite on Ubuntu + Windows + macOS, Python 3.10 and 3.14, in
-xdist workers, then an import of `hardline_mcp.server` to check that the tools
-register; the mutation catalog once; and the live sandbox tests on Linux and
-macOS. Don't run `hardline-mcp` by hand to test it. It is a stdio server and
+No linter or formatter is configured. CI (`.github/workflows/ci.yml`) runs side by
+side: the suite on Ubuntu + Windows + macOS, Python 3.10 and 3.14, in xdist
+workers, then an import of `hardline_mcp.server` to check that the tools
+register; the mutation catalog once, in four shares; and the live sandbox tests on
+Linux and macOS. Don't run `hardline-mcp` by hand to test it. It is a stdio server and
 blocks waiting for input.
 
 ## Module map
@@ -259,8 +259,10 @@ restarting is how you find the other.
 
 **Tests always start with an isolated mailbox.** `tests/conftest.py` replaces
 `HARDLINE_DB` before collection and retains a temporary fallback until workers
-stop. Use `monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))` for a
-test-specific store; never restore an operator path inside a test.
+stop. For a store of its own a test takes the fixture `db` and passes it as
+`db_path`, or `own_store`, which also makes it the default. They are two so that a
+`db_path` lost on the way still reads the wrong store. Never restore an operator
+path inside a test.
 
 **Never reshape a table in place here.** Inspecting a table and then dropping it
 is two statements with no transaction between them, and under this deployment

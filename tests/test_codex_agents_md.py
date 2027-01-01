@@ -11,6 +11,7 @@ import pytest
 
 from hardline_mcp import adapters
 from test_adapters import _codex_reply
+from test_mailbox import Clock
 
 REFUSAL = (
     "exit 1: Reading additional input from stdin...\nError: thread/start: thread/start failed: "
@@ -21,21 +22,13 @@ REFUSAL = (
 )
 
 
-class Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
-
-
 @pytest.fixture
 def codex(monkeypatch):
     """Scripted runs: each call pops the next result; the argv of each is kept."""
     monkeypatch.setattr(adapters, "_codex_docs_refused_by", {})
     monkeypatch.setattr(adapters, "_modified", lambda exe: 1)
     monkeypatch.setattr(adapters, "_codex_sandbox", lambda: adapters._CodexSandbox([], {}, profile=True))
-    clock = Clock()
+    clock = Clock(1000.0)
     monkeypatch.setattr(adapters.time, "monotonic", clock)
     runs, argvs = [], []
 

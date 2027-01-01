@@ -6,6 +6,7 @@ interactive session, rendered as typed input. What these tests pin is the
 server side: whose thread is woken, with exactly what text, and when again.
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -22,8 +23,7 @@ OTHER = "01a11615-8a45-7d40-a4d2-000000000002"
 
 
 @pytest.fixture
-def lane(monkeypatch, tmp_path, spawned_by_codex):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+def lane(spawned_by_codex, own_store):
     lane = f"codex:{spawned_by_codex}"
     assert server._announce_self() == lane
     return lane
@@ -78,6 +78,19 @@ async def codex(tg, queue, steer=None):
     wire = await serving(tg, channel.Pusher(poll_s=0.02), wake=wake)
     await wire.handshake(client=codex_queue.CLIENT)
     return wire, wake
+
+
+@contextlib.asynccontextmanager
+async def announced(lane, body="one"):
+    """A pinned session with one notice queued, for the message ``body``."""
+    queue = Queue()
+    async with anyio.create_task_group() as tg:
+        wire, _ = await codex(tg, queue)
+        await call(wire)
+        sent = mailbox.send("claude", lane, body)["message_id"]
+        _, text = await queue.wait(1)
+        yield queue, wire, text, sent
+        tg.cancel_scope.cancel()
 
 
 class Steer:
@@ -183,12 +196,7 @@ async def test_a_claude_client_is_never_queue_woken(lane):
 
 @pytest.mark.anyio
 async def test_one_notice_until_its_receipt(lane):
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        mailbox.send("claude", lane, "one")
-        _, text = await queue.wait(1)
+    async with announced(lane) as (queue, wire, text, _):
         mailbox.send("claude", lane, "two")
         await queue.none_beyond(1)
 
@@ -196,35 +204,23 @@ async def test_one_notice_until_its_receipt(lane):
         assert got["receipt"] == "accepted"
         mailbox.send("claude", lane, "three")
         await queue.wait(2)
-        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
 async def test_a_notice_for_mail_already_read_says_so(lane):
     """The session read its mail mid-turn; the notice queued behind the turn
     starts after it. Its read finds nothing, and says why."""
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        mailbox.send("claude", lane, "one")
-        _, text = await queue.wait(1)
+    async with announced(lane) as (queue, wire, text, _):
         await server.inbox(agent="codex")  # read mid-turn, without the receipt
 
         got = await server.inbox(agent="codex", auto_ack=False, receipt=nonce_of(text))
         assert got["receipt"] == "accepted" and got["count"] == 0
         assert got.get("receipt_note") == server.ALREADY_READ_NOTE
-        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
 async def test_only_an_empty_answer_to_a_notice_says_already_read(lane):
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        mailbox.send("claude", lane, "one")
-        _, text = await queue.wait(1)
+    async with announced(lane) as (queue, wire, text, _):
         # Consumed by this very read, so nothing remains: still not "already read".
         got = await server.inbox(agent="codex", receipt=nonce_of(text))
         assert (got["count"], got["remaining"]) == (1, 0)
@@ -233,68 +229,44 @@ async def test_only_an_empty_answer_to_a_notice_says_already_read(lane):
         empty = await server.inbox(agent="codex")
         assert (empty["count"], empty["remaining"]) == (0, 0)
         assert "receipt_note" not in empty
-        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
 async def test_mail_left_unacked_is_not_already_read(lane):
     """A drain paging past deferred mail can present the receipt on a read
     that returns nothing; the deferred mail is still unread."""
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        mailbox.send("claude", lane, "one")
-        _, text = await queue.wait(1)
+    async with announced(lane) as (queue, wire, text, _):
         first = mailbox.inbox([lane], auto_ack=False)[0][0]["message_id"]
         got = await server.inbox(
             agent="codex", auto_ack=False, after_id=first, receipt=nonce_of(text)
         )
         assert (got["receipt"], got["count"], got["remaining"]) == ("accepted", 0, 1)
         assert "receipt_note" not in got
-        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
 async def test_a_consuming_read_past_unread_mail_is_not_already_read(lane):
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        sent = mailbox.send("claude", lane, "one")["message_id"]
-        _, text = await queue.wait(1)
+    async with announced(lane) as (queue, wire, text, sent):
         got = await server.inbox(agent="codex", after_id=sent, receipt=nonce_of(text))
         assert (got["receipt"], got["count"], got["remaining"]) == ("accepted", 0, 1)
         assert "receipt_note" not in got
-        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
 async def test_a_read_of_one_named_lane_never_says_already_read(lane):
     """A qualified agent reads only that lane; the announced mail can be on
     another this session holds."""
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        mailbox.send("claude", lane, "one")
-        _, text = await queue.wait(1)
+    async with announced(lane) as (queue, wire, text, _):
         got = await server.inbox(agent="codex:elsewhere", receipt=nonce_of(text))
         assert (got["receipt"], got["count"], got["remaining"]) == ("accepted", 0, 0)
         assert "receipt_note" not in got
-        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio
 async def test_only_the_receipt_releases_a_notice_not_a_queued_turn(lane):
     """One queued turn makes many calls. Counting them as proof released the
     next notice before it started, and notices stacked behind the turn."""
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        mailbox.send("claude", lane, "one")
-        _, text = await queue.wait(1)
+    async with announced(lane) as (queue, wire, text, _):
 
         for _ in range(3):  # the queued turn at work, without the receipt yet
             await call(wire, trigger="queue")
@@ -316,7 +288,6 @@ async def test_only_the_receipt_releases_a_notice_not_a_queued_turn(lane):
         assert result.get("receipt") == "accepted", "the tap must not release it first"
         mailbox.send("claude", lane, "three")
         await queue.wait(2)
-        tg.cancel_scope.cancel()
 
 
 def test_the_notice_is_exactly_this_text():
@@ -366,18 +337,12 @@ async def test_a_failed_attempt_stays_outstanding(lane):
 
 @pytest.mark.anyio
 async def test_deferred_mail_is_not_re_announced(lane):
-    queue = Queue()
-    async with anyio.create_task_group() as tg:
-        wire, _ = await codex(tg, queue)
-        await call(wire)
-        mailbox.send("claude", lane, "deferred")
-        _, text = await queue.wait(1)
+    async with announced(lane, "deferred") as (queue, wire, text, _):
         # Read with the receipt, but left unacked: deliberately deferred.
         await server.inbox(agent="codex", auto_ack=False, receipt=nonce_of(text))
         await queue.none_beyond(1)
         mailbox.send("claude", lane, "new")
         await queue.wait(2)
-        tg.cancel_scope.cancel()
 
 
 @pytest.mark.anyio

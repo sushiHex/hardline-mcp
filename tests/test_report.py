@@ -19,8 +19,7 @@ def _schema(db):
     return names
 
 
-def test_revisions_are_counted_per_running_process(tmp_path, live):
-    db = tmp_path / "mb.db"
+def test_revisions_are_counted_per_running_process(live, db):
     me = procid.current_identity()
     sessions.register(agent="codex", lanes=["codex:a", "codex:b"], db_path=db)
     sessions.record_revision("abc123", db_path=db)
@@ -48,9 +47,7 @@ def test_revisions_are_counted_per_running_process(tmp_path, live):
     )
 
 
-def test_job_notices_are_classified_by_who_acked_them(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
-
+def test_job_notices_are_classified_by_who_acked_them(monkeypatch, db):
     def finished(owner):
         monkeypatch.setattr(jobs, "current_identity", lambda: owner)
         job = jobs.create(agent="codex", requester="claude:r", label=None, request={}, db_path=db)
@@ -118,11 +115,10 @@ def test_an_ack_with_no_conversation_is_unrecorded_not_a_mismatch(tmp_path, monk
 
 
 def test_records_acting_on_a_pid_alone_are_counted_as_their_consumers_judge_them(
-    tmp_path, live
+    live, db
 ):
     """A registration counts once per process, by its own token or its host's,
     unless either is shown dead; a job's owner or child only while unfinished."""
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:mine", db_path=db)
     me = procid.current_identity()
     pid, key = live
@@ -159,9 +155,8 @@ def test_records_acting_on_a_pid_alone_are_counted_as_their_consumers_judge_them
     assert report.report(db)["tokenless"] == {"processes": 2, "unfinished_jobs": 2, "children": 1}
 
 
-def test_any_body_is_free_text(tmp_path, monkeypatch):
+def test_any_body_is_free_text(monkeypatch, db):
     """A body is whatever a sender wrote: odd ones are skipped, never fatal."""
-    db = tmp_path / "mb.db"
     monkeypatch.setattr(jobs, "current_identity", lambda: (1, "owner"))
     job = jobs.create(agent="codex", requester="claude:r", label=None, request={}, db_path=db)
     for body in (
@@ -180,8 +175,7 @@ def test_any_body_is_free_text(tmp_path, monkeypatch):
     assert (got["same_instance"], got["other_instance"], got["unknown"]) == (0, 1, 0)
 
 
-def test_a_registry_missing_a_column_reads_unavailable_even_when_empty(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_registry_missing_a_column_reads_unavailable_even_when_empty(db):
     raw = sqlite3.connect(db)
     with raw:
         raw.executescript(mailbox._SCHEMA.replace("    process_key TEXT,\n    host_pid", "    host_pid"))
@@ -189,10 +183,9 @@ def test_a_registry_missing_a_column_reads_unavailable_even_when_empty(tmp_path)
     assert "no such column: process_key" in str(report.report(db)["processes"])
 
 
-def test_probes_run_once_per_identity_after_the_snapshot_closes(tmp_path, monkeypatch, live):
+def test_probes_run_once_per_identity_after_the_snapshot_closes(monkeypatch, live, db):
     """This process is a server, the host of both servers and a legacy writer:
     probed once. And no connection of the report's is open while it probes."""
-    db = tmp_path / "mb.db"
     me = procid.current_identity()
     host = {"host_pid": me[0], "host_key": me[1]}
     sessions.register(agent="codex", lane="codex:a", **host, db_path=db)
@@ -227,10 +220,9 @@ def test_probes_run_once_per_identity_after_the_snapshot_closes(tmp_path, monkey
     assert opened and set(probed) == {me, live} and set(probed.values()) == {1}
 
 
-def test_the_audit_never_writes(tmp_path):
+def test_the_audit_never_writes(tmp_path, db):
     """Built raw, not through mailbox: this process must not have initialized
     it, or an initializing open would find it cached and change nothing."""
-    db = tmp_path / "mb.db"
     raw = sqlite3.connect(db)
     with raw:  # a store an older revision built: none of the created-on-use tables
         raw.executescript(mailbox._SCHEMA)
@@ -258,8 +250,7 @@ def test_the_audit_never_writes(tmp_path):
     assert not missing.exists()
 
 
-def test_a_missing_table_reads_unavailable_not_zero(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_missing_table_reads_unavailable_not_zero(db):
     mailbox.send("a", "b", "c", db_path=db)
     raw = sqlite3.connect(db)
     with raw:
@@ -268,8 +259,7 @@ def test_a_missing_table_reads_unavailable_not_zero(tmp_path):
     assert "no such table: jobs" in report.report(db)["job_notices"]["unavailable"]
 
 
-def test_unread_mail_is_counted_by_recipient_and_held_or_not(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_unread_mail_is_counted_by_recipient_and_held_or_not(monkeypatch, db):
     mailbox.send("x", "nobody", "creates the store", db_path=db)
     gone = 2147483646
     monkeypatch.setattr(
@@ -333,7 +323,7 @@ def test_unread_mail_is_counted_by_recipient_and_held_or_not(tmp_path, monkeypat
     assert mail["lanes_not_shown"] == mail["bare_not_shown"] == 0
 
 
-def test_mail_no_wake_got_read_is_listed_four_ways(tmp_path, monkeypatch):
+def test_mail_no_wake_got_read_is_listed_four_ways(monkeypatch, db):
     """Stalled on a receipt, unannounced by a free wake, never announced by a
     subagent's server, or unwatched: each past the grace, joined on the
     creation token, the dead never listed."""
@@ -342,7 +332,6 @@ def test_mail_no_wake_got_read_is_listed_four_ways(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
     ago = lambda minutes: mailbox._iso(now - timedelta(minutes=minutes))  # noqa: E731
     gone = 2147483646
-    db = tmp_path / "mb.db"
     mailbox.send("x", "nobody", "creates the store", db_path=db)
     monkeypatch.setattr(
         report, "instance_state", lambda pid, *_a, **_k: procid.DEAD if pid == gone else procid.ALIVE
@@ -400,13 +389,12 @@ def test_mail_no_wake_got_read_is_listed_four_ways(tmp_path, monkeypatch):
     assert (got.get("servers_with_facts"), got.get("servers_without_facts")) == (5, 3), got
 
 
-def test_a_stalled_codex_wake_shows_the_route_its_notice_took(tmp_path, monkeypatch):
+def test_a_stalled_codex_wake_shows_the_route_its_notice_took(monkeypatch, db):
     """A notice queued behind a running turn read as a failed wake: the entry
     names the last route and why, joined on the creation token."""
     from datetime import datetime, timedelta, timezone
 
     hour_ago = mailbox._iso(datetime.now(timezone.utc) - timedelta(minutes=60))
-    db = tmp_path / "mb.db"
     mailbox.send("x", "nobody", "creates the store", db_path=db)
     monkeypatch.setattr(report, "instance_state", lambda *_a, **_k: procid.ALIVE)
     raw = sqlite3.connect(db)
@@ -441,8 +429,7 @@ def test_a_stalled_codex_wake_shows_the_route_its_notice_took(tmp_path, monkeypa
     assert "last_route" not in by_pid[2], "another process's row"
 
 
-def test_unread_mail_lists_are_bounded_but_totals_are_whole(tmp_path):
-    db = tmp_path / "mb.db"
+def test_unread_mail_lists_are_bounded_but_totals_are_whole(db):
     for i in range(report.SAMPLE + 3):
         mailbox.send("a", f"claude:l{i:02}", "c", db_path=db)
     mail = report.report(db)["unread_mail"]
@@ -450,8 +437,7 @@ def test_unread_mail_lists_are_bounded_but_totals_are_whole(tmp_path):
     assert len(mail["lanes"]) == report.SAMPLE and mail["lanes_not_shown"] == 3
 
 
-def test_unread_mail_is_unavailable_without_the_session_table(tmp_path):
-    db = tmp_path / "mb.db"
+def test_unread_mail_is_unavailable_without_the_session_table(db):
     mailbox.send("a", "claude:b", "c", db_path=db)
     raw = sqlite3.connect(db)
     with raw:
@@ -460,8 +446,7 @@ def test_unread_mail_is_unavailable_without_the_session_table(tmp_path):
     assert "no such table: agent_sessions" in report.report(db)["unread_mail"]["unavailable"]
 
 
-def test_the_cli_prints_the_audit_of_the_named_store(tmp_path):
-    db = tmp_path / "mb.db"
+def test_the_cli_prints_the_audit_of_the_named_store(tmp_path, db):
     mailbox.send("a", "b", "c", db_path=db)
     run = subprocess.run(
         [sys.executable, "-m", "hardline_mcp.cli", "report", "--db", str(db)],
@@ -473,9 +458,7 @@ def test_the_cli_prints_the_audit_of_the_named_store(tmp_path):
     assert not (tmp_path / "elsewhere.db").exists()
 
 
-def test_verdicts_are_counted_by_agent_and_model(tmp_path):
-    db = tmp_path / "mb.db"
-
+def test_verdicts_are_counted_by_agent_and_model(db):
     def job(result, model=None, verdict=None):
         job_id = jobs.create(
             agent="codex", requester="claude", label=None, request={"model": model}, db_path=db

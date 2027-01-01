@@ -66,7 +66,16 @@ class Client:
         self.front = front.Front([sys.executable, str(script), str(self.kind)], out)
         self.tried = queue.Queue()  # what each offer came to
         swap = self.front.swap
-        self.front.swap = lambda: [taken := swap(), self.tried.put(taken)][0]
+
+        def tried():
+            taken = None  # what is heard of a swap that raised
+            try:
+                taken = swap()
+            finally:
+                self.tried.put(taken)
+            return taken
+
+        self.front.swap = tried
         self.code = []
         threading.Thread(target=self.front.feed, args=(theirs,), daemon=True).start()
         self.runner = threading.Thread(target=self._run, args=(out,), daemon=True)
@@ -88,9 +97,11 @@ class Client:
     def took(self):
         """Whether the swap this waits for was made."""
         try:
-            return self.tried.get(timeout=60)
+            taken = self.tried.get(timeout=60)
         except queue.Empty:
-            raise AssertionError("the offer came to nothing") from None
+            taken = None
+        assert taken is not None, "the offer came to nothing"
+        return taken
 
     def ask(self, method="ping"):
         self.ids += 1
@@ -249,12 +260,11 @@ def test_a_worker_is_its_front_in_every_record(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def idle(monkeypatch, tmp_path):
+def idle(monkeypatch, tmp_path, db, own_store):
     """A Claude server that holds nothing only it knows."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "c0nversation")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "shop"))
-    return tmp_path / "mb.db"
+    return db
 
 
 @pytest.mark.parametrize(

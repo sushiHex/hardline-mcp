@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import socket
 import sqlite3
 import threading
 import urllib.error
@@ -92,10 +93,9 @@ def test_the_dashboard_never_writes(tmp_path):
         dash.state(tmp_path / "none.db")
 
 
-def test_links_count_who_reached_whom_this_hour(tmp_path):
+def test_links_count_who_reached_whom_this_hour(db):
     from datetime import datetime, timedelta, timezone
 
-    db = tmp_path / "mb.db"
     ago = lambda minutes: (lambda: datetime.now(timezone.utc) - timedelta(minutes=minutes))
     mailbox.send("claude", "codex:a", SECRET, db_path=db, now_fn=ago(20))
     mailbox.send("claude", "codex:a", SECRET, db_path=db, now_fn=ago(5))
@@ -116,10 +116,9 @@ def test_links_count_who_reached_whom_this_hour(tmp_path):
     assert SECRET not in json.dumps(got)
 
 
-def test_a_line_with_no_calls_this_hour_is_inactive(tmp_path):
+def test_a_line_with_no_calls_this_hour_is_inactive(db):
     from datetime import datetime, timedelta, timezone
 
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lanes=["codex:idle"], db_path=db)
     sessions.register(agent="codex", lanes=["codex:talker"], db_path=db)
     sessions.register(agent="codex", lanes=["codex:was-busy"], db_path=db)
@@ -138,9 +137,8 @@ def test_a_line_with_no_calls_this_hour_is_inactive(tmp_path):
 
 
 @pytest.mark.parametrize("key, temp", [("its start", True), (None, False)], ids=["keyed", "keyless"])
-def test_a_session_hosted_by_a_spawned_cli_is_temporary(tmp_path, key, temp):
+def test_a_session_hosted_by_a_spawned_cli_is_temporary(key, temp, db):
     """Two missing keys are not a match: a bare pid proves nothing."""
-    db = tmp_path / "mb.db"
     sessions.register(agent="claude", lanes=["claude:worker"], db_path=db)
     sessions.register(agent="claude", lanes=["claude:regular"], db_path=db)
     job = jobs.create(agent="claude", requester="claude:regular", label="w", request={}, db_path=db)
@@ -155,8 +153,7 @@ def test_a_session_hosted_by_a_spawned_cli_is_temporary(tmp_path, key, temp):
     assert got["temporary"] == (["claude:worker"] if temp else [])
 
 
-def test_a_session_on_a_spawned_clis_reused_pid_is_not_temporary(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_session_on_a_spawned_clis_reused_pid_is_not_temporary(db):
     server, host = os.getpid(), os.getppid()
     sessions.register(
         agent="claude", lanes=["claude:x"], host_pid=host, host_key=procid.process_key(host), db_path=db
@@ -169,8 +166,7 @@ def test_a_session_on_a_spawned_clis_reused_pid_is_not_temporary(tmp_path):
             assert [lane["temp"] for lane in dash.state(db)["lanes"]] == [temp]
 
 
-def test_playbook_jobs_are_recognised_by_their_label(tmp_path):
-    db = tmp_path / "mb.db"
+def test_playbook_jobs_are_recognised_by_their_label(db):
     for label in ("roundtable-2-astra", "swim-lanes-r1-fable", "ping-pong-3-astra-high", "retry-review", "roundtable-x-astra"):
         jobs.create(agent="codex", requester="claude:x", label=label, request={}, db_path=db)
     by_label = {j["label"]: j["play"] for j in dash.state(db)["jobs"]}
@@ -183,8 +179,7 @@ def test_playbook_jobs_are_recognised_by_their_label(tmp_path):
     }
 
 
-def test_traffic_is_split_by_the_agent_that_placed_the_call(tmp_path):
-    db = tmp_path / "mb.db"
+def test_traffic_is_split_by_the_agent_that_placed_the_call(db):
     mailbox.send("claude", "codex:a", "x", db_path=db)
     mailbox.send("codex:x", "claude", "x", db_path=db)
     mailbox.send("codex:y", "claude", "x", db_path=db)
@@ -315,6 +310,14 @@ def test_a_gradient_is_measured_in_the_drawing_s_units():
 def test_a_request_names_one_known_span():
     assert [dash._window(q) for q in ("", "window=15m", "window=6h", "window=2h", "window=1h&window=6h")] == [
         3600, 900, 21600, None, None]
+
+
+def test_starting_looks_no_name_up(tmp_path, monkeypatch):
+    """Where nothing answers for 127.0.0.1, that takes many seconds."""
+    asked = []
+    monkeypatch.setattr(socket, "getfqdn", lambda name="": asked.append(name) or name)
+    dash.serve(_store(tmp_path), 0).server_close()
+    assert asked == []
 
 
 @pytest.fixture

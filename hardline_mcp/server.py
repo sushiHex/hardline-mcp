@@ -1091,15 +1091,12 @@ async def inbox(
     instead of re-reading the same backlog. Poll again while ``remaining``
     is non-zero.
 
-    Two documented exceptions to "consumes what it returns":
-    ``auto_ack`` has NO effect when ``unread_only`` is false — browsing
-    re-serves acked rows, which cannot be consumed, so honouring it there
-    would re-pin the caller on the same page forever. And a message
-    qualified to another session's lane is shown but never consumed, the
-    same ownership rule ``ack`` enforces.
+    Two exceptions to "consumes what it returns": ``auto_ack`` has NO effect
+    when ``unread_only`` is false, and a message qualified to another
+    session's lane is shown but never consumed, as with ``ack``.
 
-    ``remaining`` counts only what THIS caller could consume, so reading a
-    lane you do not own reports zero rather than looping forever.
+    ``remaining`` counts only what THIS caller could consume: zero for a lane
+    you do not own.
 
     ``after_id`` returns only later messages. With ``auto_ack=false``, pass
     the previous reply's ``last_message_id`` to read past mail you are leaving
@@ -1670,18 +1667,12 @@ def _previously_held() -> list[dict]:
 async def release_session(label: str) -> dict:
     """Give up a name this session claimed, so somebody else can have it.
 
-    The correction path. Without one, a name claimed by mistake - a typo, or a
-    session that declared the wrong agent - stays owned and consumed until that
-    process exits, and no other session can take it in the meantime.
+    For a name claimed by mistake, which otherwise stays owned until this
+    process exits. Only releases a name THIS session holds. Mail still
+    addressed to it waits for the next holder.
 
-    Only ever releases a name THIS session holds, so it cannot be used to evict
-    anybody else. The lane stops being consumed here and its registry row goes,
-    which is the whole point; anything still addressed to it waits for the next
-    holder, exactly as it would have before the claim.
-
-    A session's environment-derived lane is not releasable - it is not a claim,
-    it is what this process IS. A pending claim (``register_session(wait=True)``)
-    is cancelled instead.
+    A session's environment-derived lane is not a claim and not releasable. A
+    pending claim (``register_session(wait=True)``) is cancelled instead.
     """
     return await _in_thread(_release_session_impl, (label or "").strip())
 
@@ -1952,10 +1943,8 @@ def _agent_commands() -> dict[str, dict[str, str]]:
 async def server_info() -> dict:
     """Version, limits, and timeout budgets of THIS running hardline-mcp.
 
-    Deployment here is an editable install, so a process runs whatever the
-    working tree said when it spawned — "is the fix live?" has repeatedly been
-    answered by counting processes and diffing tool rosters. Reporting the
-    version and the effective limits makes that one call.
+    A process runs the code it spawned with, whatever the working tree says
+    now: this answers "is the fix live?".
     """
     revision = _code_revision()
     head = await _in_thread(_read_head)  # one snapshot: the checkout and its note agree
@@ -2035,17 +2024,14 @@ _HOOK_RESTORE_WAIT_S = 5.0
 async def session_start(thread: str = "", source: str = "", ctx: Context | None = None) -> str:
     """For Codex's SessionStart hook only; a model has no reason to call it.
 
-    Codex runs the hook at the start of a session's first turn, with
-    ``thread="${session_id}"`` and ``source="${source}"``. It pins this
-    server's Codex wake to that thread and claims the thread's names back
-    before returning, so the turn begins with them held and new mail
-    announced - instead of whenever the model first calls hardline. The
-    claim back is one attempt, waiting at most a few seconds for one already
-    running; the wake's poll finishes whatever it leaves. A call that is not
-    the hook's does only what any tool call does. Returns nothing, so nothing
-    is added to the conversation. See docs/codex-queue-wake.md, "Pinned at
-    the first turn".
+    The hook passes ``thread="${session_id}"`` and ``source="${source}"``. It
+    pins this server's Codex wake to that thread and tries once to claim the
+    thread's names back. Returns nothing. See docs/codex-queue-wake.md.
     """
+    # Before returning, so the turn begins with the names held and new mail
+    # announced, not whenever the model first calls hardline. It waits at most a
+    # few seconds for an attempt already running; the wake's poll finishes
+    # whatever is left.
     own, why = codex_queue.hook_thread(_request_meta(ctx), thread, source)
     if own is None or not _codex_wake:
         channel._log(f"session_start ignored: {why or 'no Codex connection'}")
@@ -2063,11 +2049,9 @@ async def session_start(thread: str = "", source: str = "", ctx: Context | None 
 async def peek(message_id: int) -> dict:
     """Return ONE message by id, body in full and never truncated.
 
-    The escape hatch for a message ``inbox`` shortened. Read-only: unlike
-    ``inbox`` this never acks, and it is deliberately not lane-scoped for the
-    same reason ``history`` is not — recovering a payload another session
-    already consumed is exactly what it is for. ``acked_by`` names the
-    process, and Claude conversation, that acknowledged it.
+    For a message ``inbox`` shortened, or one another session already
+    consumed: any lane's can be read, and it never acks. ``acked_by`` names
+    the process, and Claude conversation, that acknowledged it.
 
     Returns ``{"ok": true, "message": {...}}`` or ``{"ok": false, "error"}``.
     """
@@ -2083,9 +2067,8 @@ async def ack(
 ) -> dict:
     """Mark a message read so it stops appearing in the unread inbox.
 
-    Refuses messages belonging to a DIFFERENT session's lane — one session
-    can no longer hide another's results. Unqualified messages stay shared
-    and ackable by anyone.
+    Refuses messages belonging to a DIFFERENT session's lane. Unqualified
+    messages stay shared and ackable by anyone.
 
     Returns ``{"ok": true}`` only if a still-unread message with that id
     existed and was ackable by this session (idempotent — a second ack
@@ -2116,21 +2099,16 @@ async def history(
     recipient. Never acks and never hides acked messages, which is what makes
     it the recovery path for anything ``inbox`` consumed.
 
-    ``limit`` is capped at ``MAX_HISTORY_LIMIT`` and bodies are truncated on
-    the same rule as ``inbox`` — an audit feed returning whole bodies without
-    a ceiling is the same context flood through another door. Use
-    ``peek(message_id)`` for one body in full.
+    ``limit`` is capped, and bodies are truncated as in ``inbox``: use
+    ``peek(message_id)`` for one in full.
 
     ``before_id`` pages backward: pass the lowest ``message_id`` you have seen
     to get the page before it — or just use the returned ``next_before_id``.
     Since ``inbox`` consumes what it returns, this is the route to a result
-    whose response was lost, and without paging anything older than one capped
-    page was unreachable.
+    whose response was lost.
 
-    The WHOLE response is capped, not only each body: a full page of
-    4000-char bodies is ~200KB, which the host truncated itself, so the
-    response was cut anyway and ``truncated`` understated it. When the cap
-    bites, the page is shortened and ``next_before_id`` continues from there.
+    The whole response is capped too: the page is then shortened, and
+    ``next_before_id`` continues from there.
 
     Returns ``{"messages", "count", "truncated", "dropped", "next_before_id",
     "has_more"}``.
@@ -2174,13 +2152,8 @@ async def history(
 async def job_status(job_id: str) -> dict:
     """State and timings of one async dispatch, without consuming anything.
 
-    The lifecycle answer the mailbox could not give: polling an inbox tells
-    you a result has not arrived, never whether the work is still running,
-    already finished, or died with its owner.
-
     ``state`` is one of queued / running / completed / failed / cancelled /
-    lost. ``lost`` is resolved here rather than written by the process that
-    died — it means the owner exited without recording a terminal state.
+    lost. ``lost`` means the owner exited without recording a terminal state.
     """
     job = await _in_thread(_settled_job, job_id)
     if job is None:
@@ -2275,10 +2248,7 @@ async def list_jobs(
     """Recent jobs, newest first, with a state-count summary.
 
     ``active_only`` narrows to queued/running — the "what is still in flight?"
-    question. Bounded like every other read here: results are summarised
-    rather than inlined, because a listing that embedded 200 full agent
-    replies would be the same context flood this package spent a release
-    bounding everywhere else. Use ``job_result(job_id)`` for one in full.
+    question. Results are summarised: use ``job_result(job_id)`` for one in full.
     """
     # One sweep for the page AND the summary. Two calls meant two liveness
     # sweeps per request, and each dead row a sweep finds commits its own
@@ -2403,8 +2373,8 @@ async def ask_codex(
     mode, and is refused unless this hardline-mcp process has
     ``HARDLINE_ALLOW_WRITE`` set to a recognized truthy value
     (``1``/``true``/``yes``, case-insensitive); omitted, Codex stays
-    read-only. Codex JSONL does not currently report served model/effective
-    effort, so those telemetry fields remain null rather than being guessed.
+    read-only. Codex does not report the served model or effective effort, so
+    those telemetry fields are null.
 
     ``context="clean"`` runs Codex without the user's Codex home: a temporary
     one holding only auth.json, user config and rules ignored, and every user
@@ -3088,12 +3058,11 @@ async def ask_codex_async(
     ``from_agent`` must be a known agent. The durable job survives a restart;
     interrupted work is reported as lost.
 
-    ``mode`` mirrors ``ask_codex`` — background review is exactly where
-    advisory isolation is wanted, and omitting it here was a parity gap.
-    A family name in ``model`` (``"astra"``) is resolved once, at admission, so
-    the receipt's ``model_resolution`` names the model that will run. Claude
-    models go through ``ask_claude_async``; a ``model_hint`` for a Claude name
-    is on the receipt or refusal, and on ``job_status`` and ``job_result``.
+    ``mode`` as for ``ask_codex``. A family name in ``model`` (``"astra"``) is
+    resolved once, at admission, so the receipt's ``model_resolution`` names
+    the model that will run. Claude models go through ``ask_claude_async``; a
+    ``model_hint`` for a Claude name is on the receipt or refusal, and on
+    ``job_status`` and ``job_result``.
     ``github``/``github_exclude`` as for ``ask_codex``; the evidence is
     collected when the job runs, and ``job_cancel`` reaches that collection.
     ``context`` as for ``ask_codex``; the workdir digest is taken when the
@@ -3141,22 +3110,19 @@ async def ask_claude(
     sets ``tool_timeout_sec``) does not stop it: the reply is then lost. A
     client that cancels (Claude Code does when its timeout fires) stops it.
 
-    With no options, preserves the original one-shot ``claude -p`` behavior
-    and response shape — omitting ``model`` passes no ``--model`` flag, so
-    Claude Code's own configured default applies — plus (parity with Codex)
-    Edit/Write/NotebookEdit are denied by default — inspection tools like
-    Read/Grep/Bash still work. ``model`` pins a Claude model: an alias
-    (``fable``, ``opus``, ``sonnet``, ``haiku``) or a full ID, passed through
-    and judged by Claude Code. ChatGPT models (``astra``, ``luna``, ``sol``,
-    ``terra``) go through ``ask_codex``; a Codex-shaped name here comes back
-    with a ``model_hint``, and ``list_models`` lists both.
-    ``effort`` is one of ``default|low|medium|high|xhigh|max``; ``default``
-    omits the flag. ``workdir`` targets a repository in default mode and is
-    rejected in advisory mode. ``write=True`` opts into full tool access plus
-    ``--permission-mode bypassPermissions`` (unattended — stdin is
-    ``/dev/null``, so an interactive prompt would hang to timeout instead of
-    being answered); it requires ``workdir``, is rejected in advisory mode,
-    and is refused unless this hardline-mcp process has
+    Runs ``claude -p``. Omitting ``model`` passes no ``--model`` flag, so
+    Claude Code's own configured default applies. Edit/Write/NotebookEdit are
+    denied by default; inspection tools like Read/Grep/Bash still work.
+    ``model`` pins a Claude model: an alias (``fable``, ``opus``, ``sonnet``,
+    ``haiku``) or a full ID, passed through and judged by Claude Code. ChatGPT
+    models (``astra``, ``luna``, ``sol``, ``terra``) go through ``ask_codex``; a
+    Codex-shaped name here comes back with a ``model_hint``, and
+    ``list_models`` lists both. ``effort="default"`` omits the flag.
+    ``workdir`` targets a repository in default mode and is rejected in
+    advisory mode. ``write=True`` opts into full tool access plus
+    ``--permission-mode bypassPermissions`` (unattended: nobody can answer a
+    prompt); it requires ``workdir``, is rejected in advisory mode, and is
+    refused unless this hardline-mcp process has
     ``HARDLINE_ALLOW_WRITE`` set to a recognized truthy value
     (``1``/``true``/``yes``, case-insensitive). Mode ``advisory`` disables tools/project
     customizations, runs in a neutral cwd, strips API-provider overrides, and
@@ -3242,12 +3208,10 @@ async def ask_claude_async(
     must be a known agent. The durable job survives a restart; interrupted
     work is reported as lost.
 
-    ``mode`` mirrors ``ask_claude`` — background review is exactly where
-    advisory isolation is wanted, and omitting it here was a parity gap.
-    ``github``/``github_exclude``/``github_tools`` as for ``ask_claude``.
-    ``model`` as for ``ask_claude``: ChatGPT models go through
-    ``ask_codex_async``, and a ``model_hint`` for a Codex-shaped name is on the
-    receipt or refusal, and on ``job_status`` and ``job_result``.
+    ``mode``, ``github``, ``github_exclude``, ``github_tools`` and ``model`` as
+    for ``ask_claude``. ChatGPT models go through ``ask_codex_async``; a
+    ``model_hint`` for a Codex-shaped name is on the receipt or refusal, and on
+    ``job_status`` and ``job_result``.
     """
     plan = await _in_thread(
         _plan_claude_dispatch,
