@@ -36,22 +36,19 @@ sqlite3.connect = _connect_without_fsync
 
 # Isolate collection, subprocesses, and workers that outlive test fixtures.
 _store = tempfile.TemporaryDirectory(prefix="hardline-tests-")
-_previous_db = os.environ.get("HARDLINE_DB")
 os.environ["HARDLINE_DB"] = str(Path(_store.name) / "mailbox.db")
 # GitHub snapshots are private repository content: never the operator's cache.
-_previous_snapshots = os.environ.get("HARDLINE_GITHUB_SNAPSHOT_DIR")
 os.environ["HARDLINE_GITHUB_SNAPSHOT_DIR"] = str(Path(_store.name) / "github")
 
 # Run inside a Claude Code session, the suite inherits that session's own
 # inbox and the token that makes a message its own child's. A server under test
 # - in process or spawned - would prove it the session's (its ancestors include
 # that claude.exe) and post real notices into it. Never the operator's inbox.
-_INBOX_ENV = ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN")
-_previous_inbox = {name: os.environ.pop(name, None) for name in _INBOX_ENV}
+for _name in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
+    os.environ.pop(_name, None)
 
 from hardline_mcp import mailbox
 
-_previous_default = mailbox._DEFAULT_PATH
 mailbox._DEFAULT_PATH = Path(os.environ["HARDLINE_DB"])
 
 _LANE_ENV = (
@@ -111,26 +108,32 @@ def pytest_collectreport(report):
 
 
 def pytest_unconfigure(config):
-    """Retain isolation until workers stop, including on collection errors."""
+    """The store outlives the workers, collection errors included. The operator's
+    paths are never put back: this process ends here, and a thread that has not
+    must not find them."""
     server = sys.modules.get("hardline_mcp.server")
     if server is not None:
         server._async_executor.shutdown(wait=True)
-    mailbox._DEFAULT_PATH = _previous_default
-    for name, previous in (
-        ("HARDLINE_DB", _previous_db),
-        ("HARDLINE_GITHUB_SNAPSHOT_DIR", _previous_snapshots),
-        *_previous_inbox.items(),
-    ):
-        if previous is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = previous
     _store.cleanup()
 
 
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture
+def db(tmp_path):
+    """A store of the test's own, for calls that name one."""
+    return tmp_path / "mb.db"
+
+
+@pytest.fixture
+def own_store(db, monkeypatch):
+    """The same store, as the one a call that names none uses. Apart from ``db``
+    so that a ``db_path`` lost on the way still reads the wrong store."""
+    monkeypatch.setenv("HARDLINE_DB", str(db))
+    return db
 
 
 @pytest.fixture

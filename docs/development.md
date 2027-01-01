@@ -17,10 +17,10 @@ real loopback WebSockets, and headless MCP subprocesses. It does not require
 agent accounts or start model turns. Never point manual tests at the operator's
 mailbox; use a separate `HARDLINE_DB`.
 
-CI runs three jobs side by side: the suite on Ubuntu, Windows and macOS with Python
+CI runs side by side: the suite on Ubuntu, Windows and macOS with Python
 3.10 and 3.14, in parallel workers (`-n auto`, from `pytest-xdist` in the `dev`
-extra); the mutation catalog once; and the live sandbox tests on Linux and
-macOS. The `codex-watch` extra enables adapter tests that otherwise skip. Keep
+extra); the mutation catalog once, in four shares (`--share`); and the live
+sandbox tests on Linux and macOS. The `codex-watch` extra enables adapter tests that otherwise skip. Keep
 `-rs` so missing dependencies or unavailable features remain visible; CI also
 sets `HARDLINE_STRICT_SKIPS=1`, under which only a skip declared with a `skip`
 or `skipif` mark passes, and one decided at run time fails. A newer push to a

@@ -16,30 +16,16 @@ import pytest
 from mcp.shared.message import SessionMessage
 from mcp.types import JSONRPCMessage
 
-from hardline_mcp import channel, delivery, mailbox
+from hardline_mcp import adapters, channel, delivery, mailbox, server, sessions
+from test_mailbox import Clock
 
 LANE = "claude:fonts.1a2b3c4d"
 
 
 @pytest.fixture
-def store(monkeypatch, tmp_path, in_session):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    from hardline_mcp import server
-
+def store(own_store, in_session):
     assert server._announce_self() == LANE
-    return db
-
-
-class Clock:
-    def __init__(self):
-        self.now = datetime.now(timezone.utc)
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, **kw):
-        self.now += timedelta(**kw)
+    return own_store
 
 
 class Wire:
@@ -91,8 +77,6 @@ def is_push(msg):
 
 
 async def serving(tg, pusher, buffer=32, wake=None, inbox=None):
-    from hardline_mcp import server
-
     c2s_send, c2s_recv = anyio.create_memory_object_stream(32)
     s2c_send, s2c_recv = anyio.create_memory_object_stream(buffer)
     tg.start_soon(server.serve_streams, c2s_recv, s2c_send, pusher, wake, lambda: inbox)
@@ -156,7 +140,7 @@ async def test_a_client_that_is_not_claude_code_is_never_pushed_to(store):
 
 @pytest.mark.anyio
 async def test_unread_pushed_mail_is_reminded_on_its_own_schedule(store):
-    clock = Clock()
+    clock = Clock(datetime.now(timezone.utc))
     pusher = channel.Pusher(poll_s=0.02, clock=clock)
     async with anyio.create_task_group() as tg:
         wire = await serving(tg, pusher)
@@ -164,22 +148,20 @@ async def test_unread_pushed_mail_is_reminded_on_its_own_schedule(store):
         old = mailbox.send("codex", LANE, "old", db_path=store)
         await wire.next(is_push)
 
-        clock.advance(minutes=4)
+        clock.tick(240)
         new = mailbox.send("codex", LANE, "new", db_path=store)
         push = await wire.next(is_push)
         assert push["params"]["meta"]["message_ids"] == str(new["message_id"])
 
         # The old message's reminder is due at 5 minutes, regardless of the
         # newer arrival - which is not due yet and must not ride along.
-        clock.advance(minutes=1, seconds=1)
+        clock.tick(61)
         push = await wire.next(is_push)
         assert push["params"]["meta"]["message_ids"] == str(old["message_id"])
 
         # Read by anyone: nothing left to remind.
-        from hardline_mcp import server
-
         await server.ack(message_id=new["message_id"])
-        clock.advance(minutes=20)
+        clock.tick(1200)
         push = await wire.next(is_push)
         assert push["params"]["meta"]["message_ids"] == str(old["message_id"])
         tg.cancel_scope.cancel()
@@ -187,9 +169,7 @@ async def test_unread_pushed_mail_is_reminded_on_its_own_schedule(store):
 
 @pytest.mark.anyio
 async def test_only_a_receipt_proves_a_push_arrived(store):
-    from hardline_mcp import server
-
-    clock = Clock()
+    clock = Clock(datetime.now(timezone.utc))
     pusher = channel.Pusher(poll_s=0.02, clock=clock)
     async with anyio.create_task_group() as tg:
         wire = await serving(tg, pusher)
@@ -206,7 +186,7 @@ async def test_only_a_receipt_proves_a_push_arrived(store):
 
         # Consuming the mail through another path proves nothing about the push.
         await server.inbox(agent="claude")
-        clock.advance(minutes=11)
+        clock.tick(660)
         assert pusher.state() == "unreceipted"
 
         bogus = await server.inbox(agent="claude", receipt="not-a-receipt")
@@ -225,16 +205,14 @@ async def test_only_a_receipt_proves_a_push_arrived(store):
 @pytest.mark.anyio
 async def test_a_newer_receipt_covers_earlier_unreceipted_pushes(store):
     """Proof the channel works up to a push covers everything sent before it."""
-    from hardline_mcp import server
-
-    clock = Clock()
+    clock = Clock(datetime.now(timezone.utc))
     pusher = channel.Pusher(poll_s=0.02, clock=clock)
     async with anyio.create_task_group() as tg:
         wire = await serving(tg, pusher)
         await wire.handshake()
         mailbox.send("codex", LANE, "one", db_path=store)
         await wire.next(is_push)
-        clock.advance(minutes=1)
+        clock.tick(60)
         mailbox.send("codex", LANE, "two", db_path=store)
         second = (await wire.next(is_push))["params"]["meta"]["receipt"]
 
@@ -274,8 +252,6 @@ async def test_a_pusher_fault_never_stops_the_tools(store, monkeypatch):
 
 @pytest.mark.anyio
 async def test_mail_for_a_name_claimed_later_is_pushed(store):
-    from hardline_mcp import server
-
     async with anyio.create_task_group() as tg:
         wire = await serving(tg, channel.Pusher(poll_s=0.02))
         await wire.handshake()
@@ -294,8 +270,6 @@ async def test_a_lane_this_process_lists_but_does_not_hold_is_not_pushed(store, 
     lost to a contest, or held by an older process. A push would advertise mail
     this session cannot read.
     """
-    from hardline_mcp import adapters, sessions
-
     sessions.register(
         agent="claude", lane="claude:construction", pid=child.pid, db_path=store
     )
@@ -311,8 +285,6 @@ async def test_a_lane_this_process_lists_but_does_not_hold_is_not_pushed(store, 
 @pytest.mark.anyio
 async def test_the_pusher_completes_a_waiting_claim_and_says_so(store, monkeypatch, child):
     """A moved conversation regains its name within seconds of the old window closing."""
-    from hardline_mcp import adapters, server, sessions
-
     monkeypatch.setattr(channel, "FULFIL_S", 0.0)
     sessions.register(
         agent="claude", lane="claude:fonts.0ld0ld00", pid=child.pid, db_path=store
@@ -337,15 +309,11 @@ async def test_the_pusher_completes_a_waiting_claim_and_says_so(store, monkeypat
 
 @pytest.mark.anyio
 async def test_an_idle_session_refused_its_own_lane_takes_it_when_the_holder_exits(
-    monkeypatch, tmp_path, in_session, child
+    monkeypatch, in_session, child, db, own_store
 ):
     """A reconnect can start before the old server exits, and its own lane is
     refused then. With no claim waiting, nothing retried it until a tool call,
     so an idle session never woke for its own mail."""
-    from hardline_mcp import server, sessions
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setattr(channel, "FULFIL_S", 0.0)
     sessions.register(agent="claude", lane=LANE, pid=child.pid, db_path=db)
     assert server._announce_self() is None, "the old server still holds the lane"
@@ -368,8 +336,6 @@ async def test_the_served_wake_regains_lanes(monkeypatch):
     not only to waiting claims."""
     from contextlib import asynccontextmanager
 
-    from hardline_mcp import server
-
     served = {}
 
     @asynccontextmanager
@@ -387,8 +353,6 @@ async def test_the_served_wake_regains_lanes(monkeypatch):
 
 @pytest.mark.anyio
 async def test_a_sender_sees_whether_the_recipient_is_receiving_pushes(store):
-    from hardline_mcp import server
-
     async with anyio.create_task_group() as tg:
         wire = await serving(tg, channel.Pusher(poll_s=0.02))
         await wire.handshake()
@@ -558,8 +522,6 @@ def test_reading_delivery_state_never_waits_on_a_fact_write(store, monkeypatch):
 async def test_an_inbox_reply_ends_with_its_counts(store):
     """Codex folds a tool result to its last lines: those should say whether
     anything is left, not show a recovery hint or closing braces."""
-    from hardline_mcp import server
-
     mailbox.send("codex", LANE, "a", db_path=store)
     mailbox.send("codex", LANE, "b", db_path=store)
     got = await server.inbox(agent="claude", limit=1, auto_ack=False)
@@ -573,8 +535,6 @@ async def test_an_inbox_reply_ends_with_its_counts(store):
 
 @pytest.mark.anyio
 async def test_ack_accepts_a_batch(store):
-    from hardline_mcp import server
-
     a = mailbox.send("codex", LANE, "a", db_path=store)["message_id"]
     b = mailbox.send("codex", LANE, "b", db_path=store)["message_id"]
     result = await server.ack(message_ids=[a, b])

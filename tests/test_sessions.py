@@ -10,11 +10,13 @@ import os
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 
-from hardline_mcp import adapters, mailbox, procid, sessions
+from hardline_mcp import adapters, jobs, mailbox, procid, server, sessions
+from test_identity import _process_table
+from test_mailbox import Clock, sql
 
 _T0 = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -23,24 +25,10 @@ _T0 = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
 _DEAD_PID = 0x7FFFFFFE
 
 
-def _clock(start):
-    state = {"now": start}
-
-    def now_fn():
-        return state["now"]
-
-    def tick(seconds):
-        state["now"] = state["now"] + timedelta(seconds=seconds)
-
-    now_fn.tick = tick
-    return now_fn
-
-
 # ── liveness is derived, never stored ────────────────────────────────────────
 
 
-def test_a_registered_session_whose_process_is_gone_is_not_live(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_registered_session_whose_process_is_gone_is_not_live(db):
     sessions.register(agent="codex", lane="codex:ghost", pid=_DEAD_PID, db_path=db)
     # The row exists...
     with mailbox._connect(db) as conn:
@@ -50,16 +38,14 @@ def test_a_registered_session_whose_process_is_gone_is_not_live(tmp_path):
     assert sessions.holders("codex:ghost", db_path=db) == []
 
 
-def test_reading_prunes_the_dead_row(tmp_path):
-    db = tmp_path / "mb.db"
+def test_reading_prunes_the_dead_row(db):
     sessions.register(agent="codex", lane="codex:ghost", pid=_DEAD_PID, db_path=db)
     sessions.live(db_path=db)
-    with mailbox._connect(db) as conn:
-        remaining = conn.execute("SELECT COUNT(*) FROM agent_sessions").fetchone()[0]
+    remaining = sql(db, "SELECT COUNT(*) FROM agent_sessions")[0][0]
     assert remaining == 0, "a dead session must not accumulate as a stale destination"
 
 
-def test_prune_only_deletes_the_instance_it_probed(tmp_path, monkeypatch):
+def test_prune_only_deletes_the_instance_it_probed(monkeypatch, db):
     """The prune must be a compare-and-delete, not a delete by pid.
 
     Between deciding a pid is dead and issuing the DELETE, the OS can hand that
@@ -67,38 +53,34 @@ def test_prune_only_deletes_the_instance_it_probed(tmp_path, monkeypatch):
     remove the live newcomer on the strength of a liveness decision made about
     its predecessor — silently unregistering a session that just arrived.
     """
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:a", pid=_DEAD_PID, db_path=db)
 
     def probe_then_race(row, probe=None):
         # The pid is reused and re-registered while the pruner holds its
         # (now stale) view of the row.
-        with mailbox._connect(db) as conn:
-            with conn:
-                conn.execute(
-                    "UPDATE agent_sessions SET process_key = ? WHERE pid = ?",
-                    ("a-brand-new-instance", _DEAD_PID),
-                )
+        sql(
+            db,
+            "UPDATE agent_sessions SET process_key = ? WHERE pid = ?",
+            ("a-brand-new-instance", _DEAD_PID),
+        )
         return procid.DEAD
 
     monkeypatch.setattr(sessions, "_state", probe_then_race)
     sessions.live(db_path=db)
 
-    with mailbox._connect(db) as conn:
-        keys = [r["process_key"] for r in conn.execute("SELECT process_key FROM agent_sessions")]
+    keys = [r["process_key"] for r in sql(db, "SELECT process_key FROM agent_sessions")]
     assert keys == ["a-brand-new-instance"], (
         "the row now describes a different process instance and must survive"
     )
 
 
-def test_this_process_is_live(tmp_path):
-    db = tmp_path / "mb.db"
+def test_this_process_is_live(db):
     sessions.register(agent="claude", lane="claude:me", db_path=db)
     lanes = [s["lane"] for s in sessions.live(db_path=db)]
     assert lanes == ["claude:me"]
 
 
-def test_a_reused_pid_does_not_inherit_the_previous_sessions_lane(tmp_path):
+def test_a_reused_pid_does_not_inherit_the_previous_sessions_lane(db):
     """The identity check, not just the liveness check.
 
     Registering OUR pid with somebody else's creation-time token is exactly
@@ -106,18 +88,16 @@ def test_a_reused_pid_does_not_inherit_the_previous_sessions_lane(tmp_path):
     the row describes. Without the process_key comparison this reads as live
     and the new process silently inherits the old session's name and mail.
     """
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:old", db_path=db)
-    with mailbox._connect(db) as conn:
-        with conn:
-            conn.execute(
-                "UPDATE agent_sessions SET process_key = ? WHERE pid = ?",
-                ("not-the-key-this-process-has", os.getpid()),
-            )
+    sql(
+        db,
+        "UPDATE agent_sessions SET process_key = ? WHERE pid = ?",
+        ("not-the-key-this-process-has", os.getpid()),
+    )
     assert sessions.live(db_path=db) == []
 
 
-def test_process_key_actually_identifies_this_process(tmp_path):
+def test_process_key_actually_identifies_this_process(db):
     """A real round-trip, not just a mismatch.
 
     The reuse test above writes a deliberately wrong token, so it also passes
@@ -131,15 +111,13 @@ def test_process_key_actually_identifies_this_process(tmp_path):
     assert procid.process_key(os.getpid()) == key, "stable across calls"
     assert procid.instance_state(os.getpid(), key) == procid.ALIVE
 
-    db = tmp_path / "mb.db"
     sessions.register(agent="claude", lane="claude:me", db_path=db)
-    with mailbox._connect(db) as conn:
-        stored = conn.execute("SELECT process_key FROM agent_sessions").fetchone()[0]
+    stored = sql(db, "SELECT process_key FROM agent_sessions")[0][0]
     assert stored == key, "the real token must be what gets recorded"
     assert [s["lane"] for s in sessions.live(db_path=db)] == ["claude:me"]
 
 
-def test_a_probe_that_cannot_answer_is_not_a_death(tmp_path, monkeypatch):
+def test_a_probe_that_cannot_answer_is_not_a_death(monkeypatch, db):
     """UNKNOWN is a third answer, and collapsing it into DEAD destroys things.
 
     A probe fails for reasons that have nothing to do with the process — on
@@ -148,7 +126,6 @@ def test_a_probe_that_cannot_answer_is_not_a_death(tmp_path, monkeypatch):
     that as death unregisters a live session, deletes the evidence it was ever
     there, and frees its name for somebody else to claim.
     """
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:a", db_path=db)
 
     monkeypatch.setattr(sessions, "_state", lambda row, probe=None: procid.UNKNOWN)
@@ -156,8 +133,7 @@ def test_a_probe_that_cannot_answer_is_not_a_death(tmp_path, monkeypatch):
     assert [s["lane"] for s in sessions.live(db_path=db)] == ["codex:a"], (
         "an unanswerable probe must not hide a session"
     )
-    with mailbox._connect(db) as conn:
-        rows = conn.execute("SELECT COUNT(*) FROM agent_sessions").fetchone()[0]
+    rows = sql(db, "SELECT COUNT(*) FROM agent_sessions")[0][0]
     assert rows == 1, "and must not delete its row"
     assert sessions.holders("codex:a", db_path=db), "so its name is still held"
 
@@ -232,9 +208,8 @@ def test_only_a_signalled_handle_reads_as_an_exit(monkeypatch):
 # ── registration ─────────────────────────────────────────────────────────────
 
 
-def test_register_is_idempotent_and_keeps_started_at(tmp_path):
-    db = tmp_path / "mb.db"
-    now_fn = _clock(_T0)
+def test_register_is_idempotent_and_keeps_started_at(db):
+    now_fn = Clock(_T0)
     sessions.register(agent="claude", lane="claude:a", db_path=db, now_fn=now_fn)
     now_fn.tick(600)
     sessions.register(agent="claude", lane="claude:a", db_path=db, now_fn=now_fn)
@@ -245,7 +220,7 @@ def test_register_is_idempotent_and_keeps_started_at(tmp_path):
     assert rows[0]["last_seen"] == "2026-08-30T12:10:00Z", "last_seen must advance"
 
 
-def test_register_does_not_delete_lanes_outside_its_snapshot(tmp_path):
+def test_register_does_not_delete_lanes_outside_its_snapshot(db):
     """A heartbeat carries a STALE view of what this process holds.
 
     ``_announce_self`` reads the held set and then writes it, and it runs from
@@ -259,7 +234,6 @@ def test_register_does_not_delete_lanes_outside_its_snapshot(tmp_path):
     Removal has its own path (``drop_lane``) for the one case that needs it, so
     registration is additive and a stale snapshot can only ever be redundant.
     """
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lanes=["codex:a", "codex:b"], db_path=db)
 
     # The heartbeat that was in flight before "b" was claimed.
@@ -271,7 +245,7 @@ def test_register_does_not_delete_lanes_outside_its_snapshot(tmp_path):
     )
 
 
-def test_registration_will_not_co_register_a_lane_someone_live_holds(tmp_path):
+def test_registration_will_not_co_register_a_lane_someone_live_holds(db, child):
     """The automatic path never went through ``claim``, so it had no exclusion.
 
     A derived lane arrives via ``register``, and the key is (pid, lane) rather
@@ -280,10 +254,7 @@ def test_registration_will_not_co_register_a_lane_someone_live_holds(tmp_path):
     exclusivity check written for ``claim`` was simply absent from the path
     that most sessions actually take.
     """
-    db = tmp_path / "mb.db"
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available to hold the lane")
+    other = child.pid
 
     sessions.register(agent="codex", lanes=["codex:shared"], pid=other, db_path=db)
     result = sessions.register(agent="codex", lanes=["codex:shared"], db_path=db)
@@ -294,9 +265,8 @@ def test_registration_will_not_co_register_a_lane_someone_live_holds(tmp_path):
 
 
 @pytest.fixture
-def holder(tmp_path, child):
+def holder(child, db):
     """Another live process, registered as the holder of ``codex:taken``."""
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:taken", pid=child.pid, db_path=db)
     return db
 
@@ -353,10 +323,11 @@ def test_a_listing_probes_a_process_once_a_pass_however_many_lanes_it_holds(hold
         ("---", {None: "abc"}),
     ],
 )
-def test_two_instances_of_one_pid_are_listed_apart(tmp_path, child, monkeypatch, keys, listed):
+def test_two_instances_of_one_pid_are_listed_apart(
+    child, monkeypatch, keys, listed, db
+):
     """While neither can be probed neither is known gone, and one entry would
     give the newer process the older one's names."""
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lanes=["codex:a", "codex:b", "codex:c"], pid=child.pid, db_path=db)
     with sqlite3.connect(db) as conn:
         for lane, key in zip("abc", keys):
@@ -373,23 +344,21 @@ def test_two_instances_of_one_pid_are_listed_apart(tmp_path, child, monkeypatch,
     assert all(s["liveness"] == (procid.UNKNOWN if s["process_key"] else procid.ALIVE) for s in live)
 
 
-def test_registration_still_refreshes_a_lane_this_process_already_holds(tmp_path):
+def test_registration_still_refreshes_a_lane_this_process_already_holds(db):
     """Its own row is not a conflict, or every heartbeat would refuse itself."""
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lanes=["codex:mine"], db_path=db)
     again = sessions.register(agent="codex", lanes=["codex:mine"], db_path=db)
     assert again["lanes"] == ["codex:mine"]
     assert again["contested"] == []
 
 
-def test_a_holder_reports_which_kind_of_live_it_is(tmp_path, monkeypatch):
+def test_a_holder_reports_which_kind_of_live_it_is(monkeypatch, db):
     """UNKNOWN was folded into "live" and then reported as a live session.
 
     That is the same overclaim as telling a sender nothing can consume their
     message: the honest word is that the process could not be probed, and a
     caller could not recover it from a boolean.
     """
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:a", db_path=db)
     assert sessions.live(db_path=db)[0]["liveness"] == procid.ALIVE
 
@@ -431,15 +400,12 @@ def test_a_spawned_agent_does_not_inherit_this_sessions_identity(monkeypatch):
     assert captured.get("HARDLINE_KEEP_ME") == "yes", "only identity is stripped"
 
 
-def test_an_unprobeable_job_owner_is_not_declared_lost(tmp_path, monkeypatch):
+def test_an_unprobeable_job_owner_is_not_declared_lost(monkeypatch, db):
     """`lost` is read by the claim guard as "nothing is coming back for this lane".
 
     Writing it because a probe FAILED — rather than because the owner died —
     hands somebody else a lane a live consumer is still working against.
     """
-    from hardline_mcp import jobs
-
-    db = tmp_path / "mb.db"
     job_id = jobs.create(
         agent="codex",
         requester="codex:x",
@@ -447,12 +413,11 @@ def test_an_unprobeable_job_owner_is_not_declared_lost(tmp_path, monkeypatch):
         request={"prompt_chars": 1},
         db_path=db,
     )
-    with mailbox._connect(db) as conn:
-        with conn:
-            conn.execute(
-                "UPDATE jobs SET owner_pid = ?, state = 'running' WHERE job_id = ?",
-                (_DEAD_PID, job_id),
-            )
+    sql(
+        db,
+        "UPDATE jobs SET owner_pid = ?, state = 'running' WHERE job_id = ?",
+        (_DEAD_PID, job_id),
+    )
 
     monkeypatch.setattr(jobs, "instance_state", lambda pid, key=None: procid.UNKNOWN)
     assert jobs.get(job_id, db_path=db)["state"] == "running", (
@@ -463,22 +428,18 @@ def test_an_unprobeable_job_owner_is_not_declared_lost(tmp_path, monkeypatch):
     assert jobs.get(job_id, db_path=db)["state"] == "lost"
 
 
-def test_unregister_removes_the_row(tmp_path):
-    db = tmp_path / "mb.db"
+def test_unregister_removes_the_row(db):
     sessions.register(agent="claude", lane="claude:a", db_path=db)
     assert sessions.unregister(db_path=db) is True
     assert sessions.live(db_path=db) == []
     assert sessions.unregister(db_path=db) is False
 
 
-def test_live_filters_by_agent(tmp_path):
-    db = tmp_path / "mb.db"
+def test_live_filters_by_agent(db, child):
     sessions.register(agent="claude", lane="claude:a", pid=os.getpid(), db_path=db)
     # A second live row needs a second live pid; the parent of this process is
     # a real, running process that is not us.
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available to register")
+    other = child.pid
     sessions.register(agent="codex", lane="codex:b", pid=other, db_path=db)
 
     assert [s["lane"] for s in sessions.live(agent="claude", db_path=db)] == ["claude:a"]
@@ -488,19 +449,15 @@ def test_live_filters_by_agent(tmp_path):
 # ── claiming a name ──────────────────────────────────────────────────────────
 
 
-def test_claim_registers_the_qualified_lane(tmp_path):
-    db = tmp_path / "mb.db"
+def test_claim_registers_the_qualified_lane(db):
     result = sessions.claim(agent="codex", label="construction", db_path=db)
     assert result["ok"] is True
     assert result["lane"] == "codex:construction"
     assert [s["lane"] for s in sessions.live(db_path=db)] == ["codex:construction"]
 
 
-def test_claim_is_refused_when_a_live_session_holds_the_name(tmp_path):
-    db = tmp_path / "mb.db"
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available to hold the lane")
+def test_claim_is_refused_when_a_live_session_holds_the_name(db, child):
+    other = child.pid
     sessions.register(
         agent="codex", lane="codex:construction", pid=other, db_path=db
     )
@@ -510,14 +467,13 @@ def test_claim_is_refused_when_a_live_session_holds_the_name(tmp_path):
     assert str(other) in result["error"], "the refusal must name who holds it"
 
 
-def test_claim_takes_over_a_name_whose_holder_died(tmp_path):
+def test_claim_takes_over_a_name_whose_holder_died(db):
     """A dead holder's claim means nothing.
 
     Refusing on its behalf would make a label unusable forever after the
     session that used it crashed - which, in a system whose defining failure is
     mail stranded on dead lanes, is the wrong direction to fail in.
     """
-    db = tmp_path / "mb.db"
     sessions.register(
         agent="codex", lane="codex:construction", pid=_DEAD_PID, db_path=db
     )
@@ -527,17 +483,17 @@ def test_claim_takes_over_a_name_whose_holder_died(tmp_path):
     # Against the RAW table, not through live()/holders(): both filter the dead
     # row out anyway, so either would report success whether the takeover
     # cleared it or merely ignored it - leaving two rows for one lane.
-    with mailbox._connect(db) as conn:
-        pids = [
-            r["pid"]
-            for r in conn.execute(
-                "SELECT pid FROM agent_sessions WHERE lane = ?", ("codex:construction",)
-            )
-        ]
+    pids = [
+        r["pid"]
+        for r in sql(
+        db,
+            "SELECT pid FROM agent_sessions WHERE lane = ?", ("codex:construction",)
+        )
+    ]
     assert pids == [os.getpid()], "the dead holder's row must be cleared, not skipped"
 
 
-def test_two_live_sessions_cannot_both_claim_one_name(tmp_path, monkeypatch):
+def test_two_live_sessions_cannot_both_claim_one_name(monkeypatch, db, child):
     """The race the BEGIN IMMEDIATE in ``claim`` exists for.
 
     Two sessions claiming the same label at once each read "nobody holds it"
@@ -547,10 +503,7 @@ def test_two_live_sessions_cannot_both_claim_one_name(tmp_path, monkeypatch):
     """
     import threading
 
-    db = tmp_path / "mb.db"
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available to race with")
+    other = child.pid
 
     results: list[dict] = []
     lock = threading.Lock()
@@ -595,7 +548,7 @@ def test_two_live_sessions_cannot_both_claim_one_name(tmp_path, monkeypatch):
     assert len(sessions.holders("codex:construction", db_path=db)) == 1
 
 
-def test_a_lane_with_live_unfinished_work_is_not_claimable(tmp_path):
+def test_a_lane_with_live_unfinished_work_is_not_claimable(db, child):
     """Absence from the registry must stop granting ownership.
 
     The registry cannot see every consumer: a process on older code never
@@ -606,12 +559,7 @@ def test_a_lane_with_live_unfinished_work_is_not_claimable(tmp_path):
     the mailbox alone would approve the takeover moments before the result
     lands.
     """
-    from hardline_mcp import jobs
-
-    db = tmp_path / "mb.db"
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available to own the work")
+    other = child.pid
 
     job_id = jobs.create(
         agent="codex",
@@ -622,12 +570,11 @@ def test_a_lane_with_live_unfinished_work_is_not_claimable(tmp_path):
     )
     # Owned by a DIFFERENT live process. A claimant's own outstanding work is
     # no reason to refuse it its own name.
-    with mailbox._connect(db) as conn:
-        with conn:
-            conn.execute(
-                "UPDATE jobs SET owner_pid = ?, owner_key = ? WHERE job_id = ?",
-                (other, procid.process_key(other), job_id)
-            )
+    sql(
+        db,
+        "UPDATE jobs SET owner_pid = ?, owner_key = ? WHERE job_id = ?",
+        (other, procid.process_key(other), job_id)
+    )
 
     refused = sessions.claim(agent="codex", label="construction", db_path=db)
     assert refused["ok"] is False
@@ -635,15 +582,12 @@ def test_a_lane_with_live_unfinished_work_is_not_claimable(tmp_path):
     assert refused["outstanding_jobs"], "the refusal must name what it is protecting"
 
 
-def test_a_lane_whose_outstanding_work_died_with_its_owner_is_claimable(tmp_path):
+def test_a_lane_whose_outstanding_work_died_with_its_owner_is_claimable(db):
     """A dead owner's unfinished job is not evidence of a live consumer.
 
     Otherwise a crash would make a name permanently unclaimable — the same
     fail-forever direction that refusing on a dead HOLDER would have had.
     """
-    from hardline_mcp import jobs
-
-    db = tmp_path / "mb.db"
     job_id = jobs.create(
         agent="codex",
         requester="codex:construction",
@@ -651,23 +595,18 @@ def test_a_lane_whose_outstanding_work_died_with_its_owner_is_claimable(tmp_path
         request={"prompt_chars": 1},
         db_path=db,
     )
-    with mailbox._connect(db) as conn:
-        with conn:
-            conn.execute(
-                "UPDATE jobs SET owner_pid = ? WHERE job_id = ?", (_DEAD_PID, job_id)
-            )
+    sql(db, "UPDATE jobs SET owner_pid = ? WHERE job_id = ?", (_DEAD_PID, job_id))
 
     assert sessions.claim(agent="codex", label="construction", db_path=db)["ok"] is True
 
 
-def test_a_claim_reports_the_backlog_it_inherits(tmp_path):
+def test_a_claim_reports_the_backlog_it_inherits(db):
     """A label is a role, so a claimant takes on whatever waited at that name.
 
     Intended, and exactly what an operator would want to see afterwards if the
     name turns out to have been the wrong one — so the claim says how much it
     took on rather than only that it worked.
     """
-    db = tmp_path / "mb.db"
     for i in range(3):
         mailbox.send("claude", "codex:construction", f"m{i}", db_path=db)
 
@@ -676,11 +615,10 @@ def test_a_claim_reports_the_backlog_it_inherits(tmp_path):
     assert claimed["inherited_unread"] == 3
 
 
-def test_reclaiming_an_earlier_name_reports_that_name(tmp_path):
+def test_reclaiming_an_earlier_name_reports_that_name(db):
     """A claim re-acquires every retained lane with the role, the role among
     them when it is retained too: the result names the role, whose backlog it
     counts, not whichever retained lane came last."""
-    db = tmp_path / "mb.db"
     mailbox.send("claude", "codex:red", "for red", db_path=db)
     sessions.claim(agent="codex", label="red", db_path=db)
     sessions.claim(agent="codex", label="blue", lanes=["codex:red"], db_path=db)
@@ -690,16 +628,13 @@ def test_reclaiming_an_earlier_name_reports_that_name(tmp_path):
     assert (again["lane"], again["inherited_unread"]) == ("codex:red", 1)
 
 
-def test_reclaiming_after_a_reconnect_still_works(tmp_path):
+def test_reclaiming_after_a_reconnect_still_works(db):
     """The guard must not break the documented recovery path.
 
     A /mcp reconnect returns a session to anonymity; re-claiming the same label
     is how it gets its name and its waiting mail back. Finished work and a dead
     former holder are not evidence against that.
     """
-    from hardline_mcp import jobs
-
-    db = tmp_path / "mb.db"
     sessions.register(
         agent="codex", lane="codex:construction", pid=_DEAD_PID, db_path=db
     )
@@ -718,8 +653,7 @@ def test_reclaiming_after_a_reconnect_still_works(tmp_path):
     assert claimed["inherited_unread"] == 1
 
 
-def test_reclaiming_your_own_name_is_not_a_conflict(tmp_path):
-    db = tmp_path / "mb.db"
+def test_reclaiming_your_own_name_is_not_a_conflict(db):
     assert sessions.claim(agent="codex", label="c", db_path=db)["ok"] is True
     assert sessions.claim(agent="codex", label="c", db_path=db)["ok"] is True
 
@@ -770,7 +704,7 @@ def test_a_renamed_session_still_owns_its_previous_lane(monkeypatch, in_session)
     assert adapters.lane_for("claude") == "claude:construction"
 
 
-def test_a_renamed_sessions_old_lane_still_reports_a_holder(monkeypatch, tmp_path):
+def test_a_renamed_sessions_old_lane_still_reports_a_holder(monkeypatch, db, own_store):
     """The registry must record every lane a session holds, not just its name.
 
     This is the defect that made renaming dangerous. The process consumes mail
@@ -780,10 +714,6 @@ def test_a_renamed_sessions_old_lane_still_reports_a_holder(monkeypatch, tmp_pat
     lane and drain each other's mail, nondeterministically, which is the exact
     failure lanes exist to prevent.
     """
-    from hardline_mcp import server
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
 
     assert sessions.claim(agent="codex", label="first", db_path=db)["ok"] is True
@@ -816,12 +746,9 @@ def test_a_renamed_sessions_old_lane_still_reports_a_holder(monkeypatch, tmp_pat
     )
 
 
-def test_another_session_cannot_claim_a_lane_a_renamed_process_still_holds(tmp_path):
+def test_another_session_cannot_claim_a_lane_a_renamed_process_still_holds(db, child):
     """The consequence of the above, stated as the attack it prevents."""
-    db = tmp_path / "mb.db"
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available")
+    other = child.pid
 
     sessions.register(
         agent="codex",
@@ -842,10 +769,7 @@ def test_a_claim_overrides_the_env_label(monkeypatch):
     assert adapters.held_lanes() == ("from-env", "from-runtime")
 
 
-def test_mail_sent_to_the_old_lane_is_still_consumable_after_a_rename(
-    tmp_path, in_session
-):
-    db = tmp_path / "mb.db"
+def test_mail_sent_to_the_old_lane_is_still_consumable_after_a_rename(in_session, db):
     # Addressed while the session was still called `in_session`.
     mailbox.send("codex", f"claude:{in_session}", "your result", db_path=db)
     adapters.claim_lane("construction")
@@ -860,8 +784,7 @@ def test_mail_sent_to_the_old_lane_is_still_consumable_after_a_rename(
     assert remaining == 0
 
 
-def test_ack_honours_every_held_lane(tmp_path, in_session):
-    db = tmp_path / "mb.db"
+def test_ack_honours_every_held_lane(in_session, db):
     sent = mailbox.send("codex", f"claude:{in_session}", "old lane", db_path=db)
     adapters.claim_lane("construction")
     result = mailbox.ack(
@@ -870,14 +793,13 @@ def test_ack_honours_every_held_lane(tmp_path, in_session):
     assert result["ok"] is True
 
 
-def test_holding_several_lanes_still_excludes_other_sessions(tmp_path):
+def test_holding_several_lanes_still_excludes_other_sessions(db):
     """Widening ownership must not widen it to everyone.
 
     The failure mode being guarded is an implementation that, given several
     lanes, drops the condition entirely - which reads as "all my lanes work"
     on every happy-path test while quietly draining other sessions' mail.
     """
-    db = tmp_path / "mb.db"
     sent = mailbox.send("codex", "claude:someone-else", "not yours", db_path=db)
     mine = ("claude:mine", "claude:also-mine")
     assert mailbox.ack(sent["message_id"], owned=mine, db_path=db) == {"ok": False}
@@ -890,14 +812,13 @@ def test_holding_several_lanes_still_excludes_other_sessions(tmp_path):
     assert remaining == 0, "and not counted as work this caller can drain"
 
 
-def test_a_process_with_no_lane_still_owns_no_lane(tmp_path):
+def test_a_process_with_no_lane_still_owns_no_lane(db):
     """Both halves of the rule, because they are enforced separately.
 
     Checking only ``ack`` exercises the SQL clause and leaves ``inbox``'s
     Python predicate and remaining-count untested — so a version that let a
     laneless caller consume through a reading poll would still pass.
     """
-    db = tmp_path / "mb.db"
     sent = mailbox.send("codex", "claude:somebody", "lane mail", db_path=db)
     assert mailbox.ack(sent["message_id"], owned=(), db_path=db) == {"ok": False}
     assert mailbox.ack(sent["message_id"], owned=None, db_path=db) == {"ok": False}
@@ -918,7 +839,7 @@ def test_a_process_with_no_lane_still_owns_no_lane(tmp_path):
         "_underscore",
     ],
 )
-def test_the_sql_clause_and_the_python_predicate_agree(tmp_path, lane):
+def test_the_sql_clause_and_the_python_predicate_agree(lane, db):
     """The two halves of one rule, checked against each other on awkward input.
 
     ``_lane_ackable`` splits on the FIRST ':' in Python while the SQL uses
@@ -927,7 +848,6 @@ def test_the_sql_clause_and_the_python_predicate_agree(tmp_path, lane):
     a message - which is the drift that keeping one rule in two forms is meant
     to prevent.
     """
-    db = tmp_path / "mb.db"
     recipient = f"claude:{lane}"
     assert mailbox._lane_ackable(recipient, (recipient,)) is True
     assert mailbox._lane_ackable(recipient, ("claude:other",)) is False
@@ -964,14 +884,13 @@ def test_owning_a_suffix_does_not_reach_into_another_agents_mail():
     assert mailbox._lane_ackable("codex:construction", ("codex:construction",)) is True
 
 
-def test_ownership_survives_a_one_shot_iterator(tmp_path):
+def test_ownership_survives_a_one_shot_iterator(db):
     """``inbox`` consults ownership once per message and again for ``remaining``.
 
     A generator would be exhausted after the first consultation: later messages
     would silently stop being ackable while ``remaining`` read zero, which is
     the "poll while non-zero" loop terminating with mail still undelivered.
     """
-    db = tmp_path / "mb.db"
     for i in range(3):
         mailbox.send("codex", "claude:mine", f"m{i}", db_path=db)
 
@@ -1008,7 +927,7 @@ def test_an_anonymous_process_owns_no_qualified_recipients(monkeypatch):
 
 @pytest.mark.anyio
 async def test_a_codex_session_is_addressable_without_being_asked(
-    monkeypatch, tmp_path, spawned_by_codex
+    spawned_by_codex, db, own_store
 ):
     """The whole point: no manual call, no config edit, no restart ritual.
 
@@ -1017,10 +936,6 @@ async def test_a_codex_session_is_addressable_without_being_asked(
     process that spawned it — the lane from its instance, the agent from its
     executable name — and registration happens at startup like Claude's.
     """
-    from hardline_mcp import server
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
 
     assert adapters.self_agent() == "codex"
     assert adapters.lane_for("codex") == f"codex:{spawned_by_codex}"
@@ -1045,25 +960,13 @@ def test_a_nested_agent_spawn_gets_no_lane(monkeypatch):
     those lanes would fill the live list with subprocesses nobody can address —
     the same misreport the registry exists to end.
     """
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(procid, "identity_token", lambda pid, key: "a1b2c3d4")
-    monkeypatch.setattr(
-        procid, "ancestry_snapshot", lambda pid, depth=4, **kwargs: [
-            procid.Ancestor(pid, "codex.exe", "host"),
-            procid.Ancestor(pid + 1, "hardline-mcp.exe", "outer"),
-        ]
-    )
+    _process_table(monkeypatch, [("codex.exe", 10001), ("hardline-mcp.exe", 10002)])
     assert adapters.derived_lane_suffix() == ""
 
     # The same session, launched from a shell instead, is a real one.
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(
-        procid, "ancestry_snapshot", lambda pid, depth=4, **kwargs: [
-            procid.Ancestor(pid, "codex.exe", "host"),
-            procid.Ancestor(pid + 1, "pwsh.exe", "outer"),
-        ]
-    )
-    assert adapters.derived_lane_suffix().endswith(".a1b2c3d4")
+    keys = _process_table(monkeypatch, [("codex.exe", 10001), ("pwsh.exe", 10002)]).keys
+    token = procid.identity_token(10001, keys[10001])
+    assert adapters.derived_lane_suffix().endswith(f".{token}")
 
 
 def test_naming_an_ancestor_stays_off_the_hot_path(monkeypatch):
@@ -1127,33 +1030,17 @@ def test_the_parent_names_the_agent(monkeypatch):
         ("claude.exe", "claude"),
         ("hermes.exe", "hermes"),
     ]:
-        monkeypatch.setattr(adapters, "_session_anchor", [])
-        monkeypatch.setattr(
-            procid, "ancestry_snapshot", lambda pid, depth=4, _l=launcher, **kwargs: [
-                procid.Ancestor(pid, _l, "host")
-            ]
-        )
+        _process_table(monkeypatch, [(launcher, 10001)])
         assert adapters.parent_agent() == expected
 
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(
-        procid, "ancestry_snapshot", lambda pid, depth=4, **kwargs: [
-            procid.Ancestor(pid, "pwsh.exe", "host"),
-            procid.Ancestor(pid + 1, "explorer.exe", "outer"),
-        ]
-    )
+    _process_table(monkeypatch, [("pwsh.exe", 10001), ("explorer.exe", 10002)])
     assert adapters.parent_agent() is None, "an unrecognised launcher is not a guess"
 
     # Names that only EXACT matching rejects. Substring matching accepted all
     # of these, and where a name contained two of the words it handed the
     # identity to whichever happened to be tested first.
     for impostor in ("claude-backup.exe", "notcodex.exe", "hermes-monitor.exe"):
-        monkeypatch.setattr(adapters, "_session_anchor", [])
-        monkeypatch.setattr(
-            procid, "ancestry_snapshot", lambda pid, depth=4, _i=impostor, **kwargs: [
-                procid.Ancestor(pid, _i, "host")
-            ]
-        )
+        _process_table(monkeypatch, [(impostor, 10001)])
         assert adapters.parent_agent() is None, (
             f"{impostor} merely CONTAINS an agent name; it is not that agent"
         )
@@ -1226,14 +1113,13 @@ def test_an_unknown_hardline_agent_is_ignored_rather_than_trusted(monkeypatch):
 # ── the store underneath ─────────────────────────────────────────────────────
 
 
-def test_the_store_is_rebuilt_after_it_is_deleted(tmp_path):
+def test_the_store_is_rebuilt_after_it_is_deleted(tmp_path, db):
     """Initialization is cached by PATH, and a deleted store must not be fatal.
 
     Without re-checking, every process that had already initialized would go on
     believing a file that is gone was ready, and every call would fail with
     "no such table" for the rest of that process's life.
     """
-    db = tmp_path / "mb.db"
     mailbox.send("claude", "hermes", "before", db_path=db)
     db.unlink()
     for stray in tmp_path.glob("mb.db-*"):  # WAL and shm go with it
@@ -1245,7 +1131,7 @@ def test_the_store_is_rebuilt_after_it_is_deleted(tmp_path):
     assert [m["body"] for m in msgs] == ["after"]
 
 
-def test_an_empty_recreated_store_is_rebuilt(tmp_path):
+def test_an_empty_recreated_store_is_rebuilt(tmp_path, db):
     """`exists()` is not `initialized`.
 
     Between the existence check and the connect that follows it, sqlite3 can
@@ -1253,7 +1139,6 @@ def test_an_empty_recreated_store_is_rebuilt(tmp_path):
     database that exists, is therefore never re-initialized, and fails "no such
     table" for the rest of every cached process's life.
     """
-    db = tmp_path / "mb.db"
     mailbox.send("claude", "hermes", "before", db_path=db)
     for stray in tmp_path.glob("mb.db*"):
         stray.unlink()
@@ -1272,8 +1157,6 @@ async def test_polling_puts_a_session_back_on_the_map(monkeypatch, codex_session
     session's lane is immediately claimable by somebody else. Polling is the
     one thing they all keep doing.
     """
-    from hardline_mcp import server
-
     await server.register_session(label="construction")
     assert sessions.holders("codex:construction", db_path=codex_session)
 
@@ -1295,8 +1178,6 @@ async def test_server_info_reports_a_failed_registration(monkeypatch, codex_sess
     This is the tool an operator reaches for when a session behaves as though
     it does not exist, which is exactly what a failed registration causes.
     """
-    from hardline_mcp import server
-
     await server.register_session(label="construction")
 
     def explode(**kwargs):
@@ -1310,7 +1191,7 @@ async def test_server_info_reports_a_failed_registration(monkeypatch, codex_sess
     assert "could not register itself" in (info["registration_warning"] or "")
 
 
-def test_release_is_serialised_against_the_heartbeat(monkeypatch, tmp_path):
+def test_release_is_serialised_against_the_heartbeat(monkeypatch, db, own_store):
     """Release and the heartbeat disagree about what this process owns.
 
     Registration is additive precisely so a stale heartbeat cannot DELETE a
@@ -1318,22 +1199,18 @@ def test_release_is_serialised_against_the_heartbeat(monkeypatch, tmp_path):
     has just given up, and nothing takes it back out. The lane is then
     advertised and unclaimable while this process no longer reads it.
     """
-    from hardline_mcp import server
-
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setattr(
         adapters, "_session_anchor", [{"lane": "construction.a1", "agent": "codex"}]
     )
     adapters.claim_lane("second")
     server._announce_self()
-    assert sessions.holders("codex:second", db_path=tmp_path / "mb.db")
+    assert sessions.holders("codex:second", db_path=db)
 
     # Force the interleaving. Asserting the ORDER of the two halves proves
     # nothing — removing the lock leaves that order intact. What the lock
     # actually prevents is a heartbeat that snapshotted the held set BEFORE
     # the release and writes it back AFTER, which additive registration then
     # never undoes.
-    db = tmp_path / "mb.db"
     real_register = sessions.register
     snapshotted = threading.Event()
 
@@ -1356,7 +1233,7 @@ def test_release_is_serialised_against_the_heartbeat(monkeypatch, tmp_path):
     assert "second" not in adapters.held_lanes()
 
 
-def test_an_empty_poll_does_not_reserve_the_writer(tmp_path, monkeypatch):
+def test_an_empty_poll_does_not_reserve_the_writer(monkeypatch, db):
     """A consuming read takes BEGIN IMMEDIATE, and idle polls are most polls.
 
     Taking the single writer lock only to discover there is nothing to do
@@ -1364,7 +1241,6 @@ def test_an_empty_poll_does_not_reserve_the_writer(tmp_path, monkeypatch):
     watching for the statement rather than by timing, which would be a race
     dressed up as a test.
     """
-    db = tmp_path / "mb.db"
     mailbox.send("claude", "hermes", "for hermes", db_path=db)
 
     started: list[str] = []
@@ -1395,10 +1271,8 @@ def test_an_empty_poll_does_not_reserve_the_writer(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def codex_session(monkeypatch, tmp_path):
+def codex_session(monkeypatch, db, own_store):
     """A Codex session: knows which agent it is, holds no lane of its own."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     return db
 
@@ -1410,8 +1284,6 @@ async def test_register_session_makes_this_session_addressable(codex_session):
     Before the claim there is no such destination; after it, mail aimed at the
     lane reaches this session and only this session.
     """
-    from hardline_mcp import server
-
     before = await server.send(
         from_agent="claude", to_agent="codex:construction", message="ping"
     )
@@ -1435,8 +1307,6 @@ async def test_register_session_makes_this_session_addressable(codex_session):
 async def test_a_claim_says_what_mail_it_came_with(codex_session):
     """A name is a role: its backlog was written to whoever held it before,
     and the claimant must be told, not left to read it as its own."""
-    from hardline_mcp import server
-
     for body in ("for the old holder", "this too"):
         await server.send(from_agent="claude", to_agent="codex:construction", message=body)
     claimed = await server.register_session(label="construction")
@@ -1450,7 +1320,7 @@ async def test_a_claim_says_what_mail_it_came_with(codex_session):
 
 @pytest.mark.anyio
 async def test_inbox_still_collects_mail_addressed_before_a_rename(
-    monkeypatch, tmp_path, in_session
+    in_session, db, own_store
 ):
     """Through the SERVER tool, not just the mailbox function.
 
@@ -1461,10 +1331,6 @@ async def test_inbox_still_collects_mail_addressed_before_a_rename(
     that one. Found by mutation - the codex end-to-end test passed against an
     implementation that dropped every previous lane.
     """
-    from hardline_mcp import server
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
 
     mailbox.send("codex", f"claude:{in_session}", "dispatched earlier", db_path=db)
     claimed = await server.register_session(label="construction")
@@ -1481,7 +1347,7 @@ async def test_inbox_still_collects_mail_addressed_before_a_rename(
 
 @pytest.mark.anyio
 async def test_an_async_result_dispatched_before_a_rename_still_arrives(
-    monkeypatch, tmp_path, in_session
+    monkeypatch, in_session, own_store
 ):
     """The motivating scenario, end to end, with a real deferred worker.
 
@@ -1491,11 +1357,6 @@ async def test_an_async_result_dispatched_before_a_rename_still_arrives(
     is fixed at dispatch time — an implementation that recomputed the lane at
     delivery would pass the hand-written test and fail this one.
     """
-
-    from hardline_mcp import server
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
 
     deferred = []
 
@@ -1529,9 +1390,7 @@ async def test_an_async_result_dispatched_before_a_rename_still_arrives(
 
 
 @pytest.mark.anyio
-async def test_an_explicitly_declared_agent_is_remembered_for_ownership(
-    monkeypatch, tmp_path
-):
+async def test_an_explicitly_declared_agent_is_remembered_for_ownership(db, own_store):
     """Passing ``agent=`` must make the session able to CONSUME, not just register.
 
     This is the documented path for Codex and Hermes: they cannot be inferred,
@@ -1543,10 +1402,6 @@ async def test_an_explicitly_declared_agent_is_remembered_for_ownership(
     The end-to-end test misses this because its fixture sets HARDLINE_AGENT,
     which is exactly the case where passing ``agent=`` is unnecessary.
     """
-    from hardline_mcp import server
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     assert adapters.self_agent() is None, "nothing in the env identifies this session"
 
     ok = await server.register_session(label="construction", agent="codex")
@@ -1563,7 +1418,7 @@ async def test_an_explicitly_declared_agent_is_remembered_for_ownership(
 
 @pytest.mark.anyio
 async def test_a_process_that_knows_what_it_is_cannot_redeclare_itself(
-    monkeypatch, tmp_path, in_session
+    in_session, own_store
 ):
     """A declaration may fill in an unknown identity, never contradict a known one.
 
@@ -1573,9 +1428,6 @@ async def test_a_process_that_knows_what_it_is_cannot_redeclare_itself(
     every subsequent ownership check, able to claim an unheld Codex lane and
     drain the backlog waiting there for a real Codex session.
     """
-    from hardline_mcp import server
-
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     assert adapters.self_agent() == "claude"
 
     result = await server.register_session(label="construction", agent="codex")
@@ -1591,7 +1443,7 @@ async def test_a_process_that_knows_what_it_is_cannot_redeclare_itself(
 
 @pytest.mark.anyio
 async def test_a_derived_lane_is_not_labelled_by_a_later_claim(
-    monkeypatch, tmp_path, in_session
+    in_session, db, own_store
 ):
     """``label`` says a lane was CHOSEN, and a derived one never was.
 
@@ -1601,18 +1453,10 @@ async def test_a_derived_lane_is_not_labelled_by_a_later_claim(
     which nobody ever claimed under a name, ends up recorded as though someone
     had.
     """
-    from hardline_mcp import server
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
 
     assert (await server.register_session(label="construction"))["ok"] is True
 
-    with mailbox._connect(db) as conn:
-        labels = {
-            r["lane"]: r["label"]
-            for r in conn.execute("SELECT lane, label FROM agent_sessions")
-        }
+    labels = {r["lane"]: r["label"] for r in sql(db, "SELECT lane, label FROM agent_sessions")}
     assert labels[f"claude:{in_session}"] is None, "derived, so it has no chosen name"
     assert labels["claude:construction"] == "construction"
 
@@ -1620,8 +1464,6 @@ async def test_a_derived_lane_is_not_labelled_by_a_later_claim(
 @pytest.mark.anyio
 async def test_a_second_rename_leaves_the_first_lanes_label_alone(codex_session):
     """Each lane keeps the name IT was claimed under, across repeated renames."""
-    from hardline_mcp import server
-
     assert (await server.register_session(label="first"))["ok"] is True
     assert (await server.register_session(label="second"))["ok"] is True
 
@@ -1649,8 +1491,6 @@ async def test_register_session_does_not_hold_a_shared_worker_slot(
     enough to demonstrate it.
     """
     import anyio
-
-    from hardline_mcp import server
 
     default = anyio.to_thread.current_default_thread_limiter()
     original = default.total_tokens
@@ -1700,8 +1540,6 @@ async def test_a_rolled_back_claim_leaves_the_previous_label_intact(
     ``list_agents`` would go on advertising the session with ``label: null``
     while it still holds and answers to that name.
     """
-    from hardline_mcp import server
-
     assert (await server.register_session(label="first"))["ok"] is True
 
     monkeypatch.setattr(adapters, "claim_refusal", lambda label: None)
@@ -1729,8 +1567,6 @@ async def test_concurrent_claims_keep_the_registry_and_the_process_agreed(
     test that looked for it would pass most runs and prove nothing.
     """
     import anyio
-
-    from hardline_mcp import server
 
     real_claim = sessions.claim
     order: list[str] = []
@@ -1765,7 +1601,7 @@ async def test_concurrent_claims_keep_the_registry_and_the_process_agreed(
 
 
 @pytest.mark.anyio
-async def test_list_agents_marks_every_held_lane_live(monkeypatch, tmp_path):
+async def test_list_agents_marks_every_held_lane_live(monkeypatch, db, own_store):
     """A renamed session's OLD lane is still live, and must be reported so.
 
     The registry records every held lane precisely so an older name still shows
@@ -1773,10 +1609,6 @@ async def test_list_agents_marks_every_held_lane_live(monkeypatch, tmp_path):
     layer throws that away again: the previous lane is marked dead and counted
     as stale mail, while ``holders()`` says the live process still consumes it.
     """
-    from hardline_mcp import server
-
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
 
     await server.register_session(label="first")
@@ -1806,8 +1638,6 @@ async def test_the_local_cap_is_checked_before_anything_durable(
     rows cannot tell "never written" from "written then removed", and neither
     mechanism would be individually proven.
     """
-    from hardline_mcp import server
-
     monkeypatch.setattr(adapters, "MAX_CLAIMED_LANES", 1)
     assert (await server.register_session(label="first"))["ok"] is True
 
@@ -1836,8 +1666,6 @@ async def test_a_late_local_refusal_rolls_back_the_registry_row(
     this process never adopted and does not read: senders are told it has a
     holder, and no other session can claim it.
     """
-    from hardline_mcp import server
-
     monkeypatch.setattr(adapters, "claim_refusal", lambda label: None)
     monkeypatch.setattr(adapters, "claim_lane", lambda label: "lost the last slot")
 
@@ -1848,7 +1676,7 @@ async def test_a_late_local_refusal_rolls_back_the_registry_row(
     )
 
 
-def test_two_claims_in_the_same_second_keep_their_order(tmp_path):
+def test_two_claims_in_the_same_second_keep_their_order(db):
     """Which name is CURRENT cannot depend on alphabetical order.
 
     Stored timestamps have second precision, so two claims inside one second
@@ -1856,8 +1684,7 @@ def test_two_claims_in_the_same_second_keep_their_order(tmp_path):
     rapid rename advertise whichever name sorts last. Here the second claim
     sorts EARLIER alphabetically, so a text tie-break reports the old name.
     """
-    db = tmp_path / "mb.db"
-    now_fn = _clock(_T0)  # frozen: both claims share a timestamp
+    now_fn = Clock(_T0)  # frozen: both claims share a timestamp
     assert sessions.claim(agent="codex", label="zebra", db_path=db, now_fn=now_fn)["ok"]
     assert sessions.claim(
         agent="codex", label="alpha", lanes=["codex:zebra"], db_path=db, now_fn=now_fn
@@ -1868,10 +1695,9 @@ def test_two_claims_in_the_same_second_keep_their_order(tmp_path):
     assert entry["lane"] == "codex:alpha", "the most recent claim is the current name"
 
 
-def test_a_derived_lane_granted_after_a_claim_is_not_advertised_over_it(tmp_path):
+def test_a_derived_lane_granted_after_a_claim_is_not_advertised_over_it(db):
     """Refused at startup and regained later, the derived lane used to be
     inserted last and advertised, while the process answered to its claim."""
-    db = tmp_path / "mb.db"
     assert sessions.claim(agent="codex", label="role", db_path=db, ranked=True)["ok"]
     sessions.register(
         agent="codex", lanes=["codex:derived", "codex:role"], db_path=db, ranked=True
@@ -1887,8 +1713,6 @@ def test_a_derived_lane_granted_after_a_claim_is_not_advertised_over_it(tmp_path
 
 @pytest.mark.anyio
 async def test_the_server_registers_its_names_in_order(codex_session, monkeypatch):
-    from hardline_mcp import server
-
     seen = []
     for name in ("register", "claim"):
         real = getattr(sessions, name)
@@ -1995,8 +1819,6 @@ def test_a_refused_ranked_claim_changes_no_rank(holder):
 @pytest.mark.anyio
 async def test_claiming_the_derived_name_makes_it_the_advertised_one(codex_session, monkeypatch):
     """It was held first, so it ranked first while the process answered to it."""
-    from hardline_mcp import server
-
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "pinned")
     assert (await server.register_session(label="a"))["ok"] is True
     assert (await server.register_session(label="pinned"))["ok"] is True
@@ -2008,8 +1830,6 @@ async def test_claiming_the_derived_name_makes_it_the_advertised_one(codex_sessi
 @pytest.mark.anyio
 async def test_the_claim_itself_writes_the_order_it_leaves(codex_session, monkeypatch):
     """Not left for the next heartbeat to repair: that one may never write."""
-    from hardline_mcp import server
-
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "pinned")
     monkeypatch.setattr(server, "_announce_self", lambda *a, **k: None)
     assert (await server.register_session(label="a"))["ok"] is True
@@ -2021,8 +1841,6 @@ async def test_the_claim_itself_writes_the_order_it_leaves(codex_session, monkey
 async def test_reclaiming_a_held_name_does_not_promote_it(codex_session, monkeypatch):
     """Today's contract, pinned: A, B, A answers to B, here and in the registry
     the claim itself writes."""
-    from hardline_mcp import server
-
     monkeypatch.setattr(server, "_announce_self", lambda *a, **k: None)
     for label in ("a", "b", "a"):
         assert (await server.register_session(label=label))["ok"] is True
@@ -2037,8 +1855,6 @@ async def test_release_session_gives_a_name_back(codex_session):
     Without it a name taken by typo stays owned and consumed until the process
     exits, and nobody else can have it in the meantime.
     """
-    from hardline_mcp import server
-
     assert (await server.register_session(label="constrcution"))["ok"] is True
     assert adapters.lane_suffix() == "constrcution"
 
@@ -2054,8 +1870,6 @@ async def test_release_session_gives_a_name_back(codex_session):
 
 @pytest.mark.anyio
 async def test_release_session_cannot_evict_a_name_this_session_lacks(codex_session):
-    from hardline_mcp import server
-
     await server.register_session(label="mine")
     refused = await server.release_session(label="somebody-elses")
     assert refused["ok"] is False
@@ -2064,11 +1878,8 @@ async def test_release_session_cannot_evict_a_name_this_session_lacks(codex_sess
 
 
 @pytest.mark.anyio
-async def test_a_derived_lane_cannot_be_released(monkeypatch, tmp_path, in_session):
+async def test_a_derived_lane_cannot_be_released(in_session, own_store):
     """It is not a claim; it is what this process IS."""
-    from hardline_mcp import server
-
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     refused = await server.release_session(label=in_session)
     assert refused["ok"] is False
     assert "derived lane" in refused["error"]
@@ -2076,38 +1887,33 @@ async def test_a_derived_lane_cannot_be_released(monkeypatch, tmp_path, in_sessi
 
 
 @pytest.mark.anyio
-async def test_list_agents_reports_a_lane_two_sessions_both_hold(codex_session):
+async def test_list_agents_reports_a_lane_two_sessions_both_hold(codex_session, child):
     """Report legacy conflicts and explain that current consumers refuse them."""
-    from hardline_mcp import server
-
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available")
+    other = child.pid
 
     await server.register_session(label="construction")
     # Written straight into the table, because `register` now REFUSES to
     # co-register a lane a live process already holds. Two holders can still
     # arise through an older writer, so reporting still has a job even though
     # current registration acquires lanes atomically.
-    with mailbox._connect(codex_session) as conn:
-        with conn:
-            conn.execute(
-                "INSERT INTO agent_sessions (pid, lane, agent, label, process_key,"
-                " cwd, started_at, last_seen, claimed_at, seq)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    other,
-                    "codex:construction",
-                    "codex",
-                    None,
-                    procid.process_key(other),
-                    "elsewhere",
-                    "2026-08-31T00:00:00Z",
-                    "2026-08-31T00:00:00Z",
-                    "2026-08-31T00:00:00Z",
-                    1,
-                ),
-            )
+    sql(
+        codex_session,
+        "INSERT INTO agent_sessions (pid, lane, agent, label, process_key,"
+        " cwd, started_at, last_seen, claimed_at, seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            other,
+            "codex:construction",
+            "codex",
+            None,
+            procid.process_key(other),
+            "elsewhere",
+            "2026-08-31T00:00:00Z",
+            "2026-08-31T00:00:00Z",
+            "2026-08-31T00:00:00Z",
+            1,
+        ),
+    )
 
     listing = await server.list_agents()
     assert listing["contested_lanes"] == ["codex:construction"]
@@ -2123,8 +1929,6 @@ async def test_a_failed_registration_is_reported_not_just_printed(
     Sending that only to stderr on a stdio server sends it nowhere anybody
     looks, so the session that knows about it has to say so.
     """
-    from hardline_mcp import server
-
     await server.register_session(label="construction")
 
     def explode(**kwargs):
@@ -2138,8 +1942,6 @@ async def test_a_failed_registration_is_reported_not_just_printed(
 
 @pytest.mark.anyio
 async def test_register_session_rejects_a_bad_label(codex_session):
-    from hardline_mcp import server
-
     result = await server.register_session(label="has:colon")
     assert result["ok"] is False
     assert "invalid label" in result["error"]
@@ -2147,10 +1949,7 @@ async def test_register_session_rejects_a_bad_label(codex_session):
 
 
 @pytest.mark.anyio
-async def test_register_session_needs_an_agent_it_cannot_infer(monkeypatch, tmp_path):
-    from hardline_mcp import server
-
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_register_session_needs_an_agent_it_cannot_infer(db, own_store):
     result = await server.register_session(label="construction")
     assert result["ok"] is False
     assert "cannot tell which agent" in result["error"]
@@ -2161,22 +1960,18 @@ async def test_register_session_needs_an_agent_it_cannot_infer(monkeypatch, tmp_
     # implementation that returns success without registering or adopting.
     assert ok["lane"] == "codex:construction"
     assert adapters.lane_suffix() == "construction"
-    assert sessions.holders("codex:construction", db_path=tmp_path / "mb.db")
+    assert sessions.holders("codex:construction", db_path=db)
 
 
 @pytest.mark.anyio
-async def test_a_refused_claim_does_not_rename_this_process(codex_session):
+async def test_a_refused_claim_does_not_rename_this_process(codex_session, child):
     """Ordering, not just outcome.
 
     Adopting the lane before the registry accepted it would rename this process
     to a name it LOST the race for, and every result it dispatched afterwards
     would be addressed to a lane somebody else holds.
     """
-    from hardline_mcp import server
-
-    other = os.getppid()
-    if other in (0, os.getpid()) or not procid.pid_alive(other):
-        pytest.skip("no second live pid available to hold the lane")
+    other = child.pid
     sessions.register(
         agent="codex", lane="codex:construction", pid=other, db_path=codex_session
     )
@@ -2191,8 +1986,6 @@ async def test_a_refused_claim_does_not_rename_this_process(codex_session):
 async def test_send_does_not_warn_about_a_bare_recipient(codex_session):
     """Bare names are shared by design; warning about them would cry wolf on
     every ordinary cross-agent message."""
-    from hardline_mcp import server
-
     result = await server.send(from_agent="claude", to_agent="codex", message="hi")
     assert result["ok"] is True
     assert "warning" not in result
@@ -2207,8 +2000,6 @@ async def test_send_still_persists_the_message_it_warns_about(codex_session):
     lane and collect its mail. Refusing would break that; the caller is simply
     told what it did.
     """
-    from hardline_mcp import server
-
     result = await server.send(
         from_agent="claude", to_agent="claude:gone.deadbeef", message="held"
     )
@@ -2234,8 +2025,6 @@ async def test_list_agents_separates_live_sessions_from_mailbox_history(
     so `observed_recipients` presented 11 dead lanes as destinations. Liveness
     has to come from the registry, and the two must not be conflated.
     """
-    from hardline_mcp import server
-
     mailbox.send("claude", "codex:long-gone", "stranded", db_path=codex_session)
     await server.register_session(label="construction")
     mailbox.send("claude", "codex:construction", "reachable", db_path=codex_session)
@@ -2263,8 +2052,6 @@ async def test_registration_recovers_if_the_row_goes_missing(codex_session):
     is invisible for the rest of its life — unaddressable, and reported to
     senders as a lane nobody holds.
     """
-    from hardline_mcp import server
-
     await server.register_session(label="construction")
     sessions.unregister(db_path=codex_session)
 
@@ -2272,7 +2059,7 @@ async def test_registration_recovers_if_the_row_goes_missing(codex_session):
     assert [s["lane"] for s in listing["live_sessions"]] == ["codex:construction"]
 
 
-def test_register_is_idempotent_under_concurrency(tmp_path):
+def test_register_is_idempotent_under_concurrency(db):
     """Two threads registering the same pid must not raise.
 
     UPDATE-then-INSERT *looks* like an unguarded check-then-act - both threads
@@ -2288,7 +2075,6 @@ def test_register_is_idempotent_under_concurrency(tmp_path):
     """
     import threading
 
-    db = tmp_path / "mb.db"
     errors: list[BaseException] = []
     start = threading.Barrier(8)
 
@@ -2313,8 +2099,6 @@ def test_register_is_idempotent_under_concurrency(tmp_path):
 async def test_list_agents_tells_an_unaddressable_session_how_to_register(
     codex_session,
 ):
-    from hardline_mcp import server
-
     listing = await server.list_agents()
     assert listing["you"]["addressable"] is False
     assert "register_session" in listing["you"]["how_to_register"]
@@ -2337,8 +2121,7 @@ async def test_list_agents_tells_an_unaddressable_session_how_to_register(
     assert "codex:construction" in {s["lane"] for s in listing["live_sessions"]}
 
 
-def test_a_live_session_names_its_recorded_revision_until_it_dies(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_a_live_session_names_its_recorded_revision_until_it_dies(monkeypatch, db):
     sessions.register(agent="codex", lane="codex:a", db_path=db)
     sessions.record_revision("abc123", db_path=db)
     assert [s["revision"] for s in sessions.live(db_path=db)] == ["abc123"]
@@ -2350,8 +2133,7 @@ def test_a_live_session_names_its_recorded_revision_until_it_dies(tmp_path, monk
     raw.close()
 
 
-def test_a_revision_goes_with_its_registry_rows_however_they_go(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_revision_goes_with_its_registry_rows_however_they_go(db):
     sessions.register(agent="codex", lane="codex:a", db_path=db)
     sessions.record_revision("abc123", db_path=db)
     assert sessions.unregister(db_path=db)
@@ -2364,8 +2146,6 @@ def test_a_revision_goes_with_its_registry_rows_however_they_go(tmp_path):
 
 @pytest.mark.anyio
 async def test_list_agents_names_the_revision_each_server_runs(codex_session, monkeypatch):
-    from hardline_mcp import server
-
     monkeypatch.setattr(server, "_code_revision", lambda: "rev-under-test")
     await server.register_session(label="construction")
     listing = await server.list_agents()

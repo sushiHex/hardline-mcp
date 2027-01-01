@@ -151,8 +151,7 @@ async def test_a_top_level_call_after_a_subagents_clears_the_stored_mark(lane):
         tg.cancel_scope.cancel()
 
 
-def test_push_facts_outrank_the_mark(tmp_path):
-    db = tmp_path / "mb.db"
+def test_push_facts_outrank_the_mark(db):
     now = mailbox._default_now()
     delivery.record(1, "k1", declared_at=now, db_path=db)
     for pid, key in ((1, "k1"), (2, "k2"), (3, "old")):
@@ -162,9 +161,8 @@ def test_push_facts_outrank_the_mark(tmp_path):
     assert got == {(1, "k1"): "declared", (2, "k2"): "not_top_level"}
 
 
-def test_a_holder_without_a_record_keeps_the_lane_unknown(tmp_path, monkeypatch):
+def test_a_holder_without_a_record_keeps_the_lane_unknown(own_store):
     """Two holders (older revisions can leave them): one marked, one silent."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     for pid, key in ((1, "k1"), (2, "k2")):
         delivery.record_routes(pid, key, last_route=delivery.NOT_TOP_LEVEL)
     now = mailbox._default_now()

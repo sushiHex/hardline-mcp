@@ -19,12 +19,10 @@ GONE = 0x7FFFFFFE  # well-formed and reliably absent: a dead previous server
 
 
 @pytest.fixture
-def store(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+def store(own_store, monkeypatch):
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
-    mailbox.send("x", "nobody", "creates the store", db_path=db)
-    return db
+    mailbox.send("x", "nobody", "creates the store", db_path=own_store)
+    return own_store
 
 
 @pytest.fixture
@@ -639,12 +637,20 @@ def test_the_first_poll_after_the_pin_restores(store):
     assert w._last_fulfil is None
 
 
-def test_restoration_runs_on_no_tool_path():
+@pytest.mark.anyio
+async def test_restoration_runs_on_no_tool_path(wake, store, live, monkeypatch):
     """Tools read what restoration published; only the wake's poll restores."""
-    import inspect
-
-    for tool in ("inbox", "list_agents", "register_session", "_admit_async", "_register_locked"):
-        assert "_restore_pending" not in inspect.getsource(getattr(server, tool)), tool
+    sessions.register(agent="codex", lane="codex:a", pid=live[0], db_path=store)
+    bind(store, "codex:a", 1, pid=live[0], key=live[1])
+    ran = []
+    monkeypatch.setattr(server, "_restore_pending", lambda *a: ran.append(a))
+    await server.inbox(agent="codex")
+    await server.list_agents()
+    assert _admit()["accepted"] is False
+    waiting = await server.register_session(label="a", wait=True, ctx=ctx())
+    assert waiting["status"] == "pending", waiting
+    assert (await server.register_session(label="role", ctx=ctx()))["ok"]
+    assert ran == []
 
 
 # ── async admission ──────────────────────────────────────────────────────────

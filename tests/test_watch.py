@@ -12,7 +12,8 @@ from dataclasses import replace
 
 import pytest
 
-from hardline_mcp import mailbox, procid, watch
+from hardline_mcp import channel, mailbox, procid, watch
+from test_mailbox import Clock
 
 
 @pytest.fixture
@@ -27,8 +28,6 @@ def test_a_literal_tilde_store_is_the_file_the_servers_open(monkeypatch, tmp_pat
     """HARDLINE_DB from an MCP config is never shell-expanded, and the servers
     open it as written (mailbox._resolve_db). The observer and the channel
     reader must name the same file, not the home directory's."""
-    from hardline_mcp import channel
-
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HARDLINE_DB", "~/hl.db")
     mailbox.send("claude", "claude:lane", "hello")
@@ -165,14 +164,6 @@ def test_locked_database_is_unavailable_then_recovers(target):
             watch.read_pending(target)
         writer.rollback()
     assert not watch.read_pending(target)
-
-
-class Clock:
-    def __init__(self):
-        self.now = 0.0
-
-    def __call__(self):
-        return self.now
 
 
 def exercise(target, *, duration, tick=lambda _: None, **kwargs):

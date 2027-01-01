@@ -124,10 +124,9 @@ def test_a_queue_that_raises_is_recorded_as_failed():
     assert "spawn failed" in (facts().get("last_route_reason") or "")
 
 
-def test_a_store_initialised_here_still_takes_an_older_revisions_positional_write(tmp_path):
+def test_a_store_initialised_here_still_takes_an_older_revisions_positional_write(db):
     """The mixed-revision promise: main's ``INSERT ... VALUES`` of six values,
     with no column list, must keep working against a store this code built."""
-    db = tmp_path / "mb.db"
     mailbox.send("a", "b", "c", db_path=db)
     delivery.record_routes(7, "k", db_path=db, last_route="steer", steered=1)
     try:
@@ -160,8 +159,7 @@ def test_a_failed_route_write_does_not_lose_the_push_write(monkeypatch):
     assert wake._dirty is False and delivery.facts_for([procid.current_identity()])
 
 
-def test_routes_of_a_dead_process_are_pruned(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_routes_of_a_dead_process_are_pruned(monkeypatch, db):
     mailbox.send("a", "b", "c", db_path=db)
     delivery.record_routes(7, "gone", db_path=db, last_route="queue", queued=1)
     delivery.record_routes(8, "alive", db_path=db, last_route="queue", queued=1)
@@ -244,8 +242,7 @@ def test_a_registry_that_will_not_read_leaves_the_route_rows_standing(tmp_path, 
     assert "no such table" in str(got.get("codex_lane_servers_without_row"))
 
 
-def test_report_reads_unavailable_when_the_route_columns_are_absent(tmp_path):
-    db = tmp_path / "mb.db"
+def test_report_reads_unavailable_when_the_route_columns_are_absent(db):
     raw = sqlite3.connect(db)
     with raw:
         raw.executescript(mailbox._SCHEMA)

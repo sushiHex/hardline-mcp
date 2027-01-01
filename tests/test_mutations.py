@@ -31,6 +31,17 @@ def test_selectors_never_go_on_the_command_line(tmp_path, monkeypatch):
         assert handle.read().splitlines() == selectors
 
 
+def test_the_shares_are_the_whole_catalog_once():
+    """CI runs one share per runner: a case in none of them is never run."""
+    cases = {f"case-{i}": {"tests": [f"tests/test_{i % 3}.py::test_x"]} for i in range(10)}
+    for n in (1, 4, 10, 11):
+        shares = [mutate.share(cases, f"{k}/{n}") for k in range(n)]
+        assert sorted(name for part in shares for name in part) == sorted(cases)
+    for none in ("4/4", "-1/4"):
+        with pytest.raises(ValueError):
+            mutate.share(cases, none)
+
+
 def test_a_selector_names_a_test_or_one_of_its_parameters():
     """The one baseline is read back per case through these matches: a near
     name or another file must not count as the case's test having run."""

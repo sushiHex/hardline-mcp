@@ -1,6 +1,6 @@
 """Run named regression mutations in disposable source copies.
 
-    python scripts/mutate.py [case ...] [--jobs N]
+    python scripts/mutate.py [case ...] [--jobs N] [--share K/N]
 
 Every anchor is checked first. One baseline run over every selected test must
 execute and pass each case's selection; then each mutation runs its tests in a
@@ -227,17 +227,30 @@ def check(source: Path, case: dict) -> None:
         _mutate(root, case, keys["case"])
 
 
+def share(catalog: dict[str, dict], part: str) -> dict[str, dict]:
+    """The K-th (from 0) of N shares: every case is in exactly one. Dealt in
+    order of the tests they run, so that each share costs about the same."""
+    k, n = map(int, part.split("/"))
+    if not 0 <= k < n:
+        raise ValueError(f"no share {part}")
+    order = sorted(catalog, key=lambda name: (catalog[name]["tests"], name))
+    return {name: catalog[name] for name in order[k::n]}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cases", nargs="*")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--share", default="0/1", help="K/N: only the K-th (from 0) of N shares")
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[1]
     catalog = load(source)
     for name in args.cases:
         if name not in catalog:
             parser.error(f"unknown mutation: {name}")
-    selected = {name: catalog[name] for name in args.cases or catalog}
+    selected = share({name: catalog[name] for name in args.cases or catalog}, args.share)
+    if not selected:
+        parser.error(f"no case in share {args.share}")
     started = time.monotonic()
     failures, texts = {}, {}
     for name, case in selected.items():

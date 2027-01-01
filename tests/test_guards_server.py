@@ -28,11 +28,9 @@ async def test_a_write_request_is_blocked_not_redirected_to_advisory(monkeypatch
 
 
 @pytest.mark.anyio
-async def test_a_short_page_that_the_budget_cut_still_has_more(monkeypatch, tmp_path, flood):
+async def test_a_short_page_that_the_budget_cut_still_has_more(flood, db, own_store):
     """Twenty rows are far under the limit, but not all of them fit the
     response: the caller must be told to page on."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     flood(db, ["y" * 8_000 for _ in range(20)])
     page = await server.history(agent="hermes", limit=50)
     assert page["dropped"] > 0 and len(page["messages"]) + page["dropped"] == 20
