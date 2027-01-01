@@ -68,6 +68,10 @@ class Client:
         swap = self.front.swap
 
         def tried():
+            # An offer can outrun the feeder's hold on the request it answers, and
+            # is then refused for that alone.
+            with self.front.feeding:
+                pass
             taken = None  # what is heard of a swap that raised
             try:
                 taken = swap()
