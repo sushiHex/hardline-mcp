@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    active |= {s[\"sender\"] for s in seen_senders if s[\"newest\"] >= cutoff}\n",
+  "after": "    active |= set()\n",
+  "tests": [
+    "tests/test_sessions.py::test_list_agents_shows_the_old_mail_of_a_name_that_wrote_lately",
+    "tests/test_sessions.py::test_list_agents_dates_a_sender_by_its_latest_message"
+  ]
+}

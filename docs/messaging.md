@@ -14,7 +14,8 @@ Call `list_agents()` before addressing another session:
 | `agents` | Supported agent names: `claude`, `hermes`, `codex`. |
 | `you` | Your inferred or declared identity and session lanes; `previously_held` lists names this conversation held in an earlier hardline process. |
 | `live_sessions` | Registered sessions not known to be dead; inspect `liveness`. |
-| `observed_recipients`, `observed_senders` | Names seen in message history, including departed sessions. |
+| `observed_recipients`, `observed_senders` | Names seen in message history: bare names, names a registered session holds, and names with a message in the last 7 days. `list_agents(history=true)` lists every name. |
+| `observed_omitted` | How many older names were left out, and how much unread mail they hold. Absent when none were. |
 | `contested_lanes`, `registration_warning` | Ownership conflicts or a failure to register this server. |
 
 A bare recipient such as `codex` is shared: the first consuming reader can

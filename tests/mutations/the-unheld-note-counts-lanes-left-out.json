@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    for entry in observed:\n",
+  "after": "    for entry in recipients:\n",
+  "tests": [
+    "tests/test_sessions.py::test_the_unheld_note_counts_lanes_shown_or_not[False]"
+  ]
+}

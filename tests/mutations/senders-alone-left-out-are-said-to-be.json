@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if left_out or len(senders) < len(seen_senders):\n",
+  "after": "    if left_out:\n",
+  "tests": [
+    "tests/test_sessions.py::test_list_agents_dates_a_sender_by_its_latest_message"
+  ]
+}
