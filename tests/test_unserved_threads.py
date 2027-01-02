@@ -48,20 +48,6 @@ def clock():
     return Clock(datetime(2027, 1, 1, 12, tzinfo=timezone.utc))
 
 
-@pytest.fixture
-def begun(monkeypatch):
-    """Every BEGIN this process's ``sessions`` connections say."""
-    said, connect = [], sessions._connect
-
-    def watched(path):
-        conn = connect(path)
-        conn.set_trace_callback(lambda text: said.append(text) if text.startswith("BEGIN") else None)
-        return conn
-
-    monkeypatch.setattr(sessions, "_connect", watched)
-    return said
-
-
 def mail(db, lane) -> int:
     return mailbox.send("claude", lane, "hi", db_path=db)["message_id"]
 
@@ -147,8 +133,7 @@ def test_a_sibling_neither_silences_a_due_name_nor_is_told_for_a_live_server(sto
 def test_a_threads_own_address_is_told_of_as_a_name_is(db, clock, state):
     lane = f"codex:{THREAD}"
     mail(db, lane)
-    sessions.register(agent="codex", lane=lane, db_path=db)
-    sessions.record_address(THREAD, db_path=db)
+    sessions.register(agent="codex", lane=lane, pinned=THREAD, db_path=db)
     assert tell(db, clock) is None, "its server is there to announce it"
     state[os.getpid()] = DEAD
     assert tell(db, clock) == THREAD
@@ -158,39 +143,54 @@ def test_a_threads_own_address_is_told_of_as_a_name_is(db, clock, state):
 
 
 def test_an_address_is_recorded_by_the_server_it_was_granted_to(db, state):
-    def recorded():
-        return sql(db, "SELECT thread, pid FROM thread_addresses")
+    def granted_to_this():
+        sessions.register(agent="codex", lane=f"codex:{THREAD}", pinned=THREAD, db_path=db)
+        return sql(db, "SELECT thread, pid FROM thread_addresses") == [(THREAD, os.getpid())]
 
-    lane = f"codex:{THREAD}"
     state[ELSE] = ALIVE
-    sessions.register(agent="codex", lane=lane, pid=ELSE, db_path=db)
-    sessions.record_address(THREAD, db_path=db)
-    assert recorded() == []
+    sessions.register(agent="codex", lane=f"codex:{THREAD}", pid=ELSE, db_path=db)
+    assert not granted_to_this() and sql(db, "SELECT * FROM thread_addresses") == []
     state[ELSE] = DEAD
+    assert granted_to_this()
+    sql(db, "UPDATE thread_addresses SET pid = ?", ELSE)  # an earlier server's
+    assert granted_to_this()
+
+
+def test_a_heartbeat_does_not_write_a_right_record_again(db):
+    written = []
     for _ in range(2):
-        sessions.register(agent="codex", lane=lane, db_path=db)
-        sessions.record_address(THREAD, db_path=db)
-        assert recorded() == [(THREAD, os.getpid())]
-        sql(db, "UPDATE thread_addresses SET pid = ?", ELSE)  # an earlier server's
+        sessions.register(agent="codex", lane=f"codex:{THREAD}", pinned=THREAD, db_path=db)
+        written += sql(db, "SELECT rowid FROM thread_addresses")  # a row written again has a new one
+    assert written[0] == written[1]
 
 
-def test_a_record_that_is_right_takes_no_writer(db, state, begun):
-    sessions.register(agent="codex", lane=f"codex:{THREAD}", db_path=db)
-    begun.clear()
-    sessions.record_address(THREAD, db_path=db)
-    assert len(begun) == 1
-    sessions.record_address(THREAD, db_path=db)
-    assert len(begun) == 1
+def test_a_thread_that_claimed_its_own_id_has_one_row_for_it(db, clock):
+    """Two rows could name two servers, and each would be told of."""
+    lane = f"codex:{THREAD}"
+    mail(db, lane)
+    sql(db, "INSERT INTO thread_addresses (thread, pid, process_key) VALUES (?, ?, 'gone')", THREAD, FIRST)
+    bind(db, lane, 1, pid=SECOND)
+    assert sessions.reserve_notice(now_fn=clock, db_path=db)["names"] == [(lane, FIRST, "gone")]
+
+
+def test_a_process_without_an_identity_still_registers(own_store, monkeypatch):
+    monkeypatch.setenv("HARDLINE_AGENT", "codex")
+    monkeypatch.setattr(sessions, "current_identity", lambda: (os.getpid(), None))
+    wake = codex_queue.CodexWake(queue=Queue())
+    wake.observe({"_meta": meta()})
+    server._codex_wake[:] = [wake]
+    assert server._announce_self() == f"codex:{THREAD}", server._registration_failure
+    assert sql(own_store, "SELECT * FROM thread_addresses") == []
 
 
 def test_only_a_top_level_threads_server_is_recorded(own_store, monkeypatch):
+    """Known first and pinned later, it is recorded by the next registration."""
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     wake = codex_queue.CodexWake(queue=Queue())
     server._codex_wake[:] = [wake]
     for source, recorded in (("subagent", []), ("user", [(THREAD,)])):
         assert wake.observe({"_meta": meta(source=source)}) is None
         assert server._announce_self() == f"codex:{THREAD}"
-        server._restore_pending()
         assert sql(own_store, "SELECT thread FROM thread_addresses") == recorded, source
 
 
@@ -199,7 +199,7 @@ def test_another_threads_address_claimed_as_a_name_is_not_told_of(db, clock, sta
     mail(db, f"codex:{OTHER}")
     bind(db, f"codex:{OTHER}", 1, pid=FIRST)
     assert tell(db, clock) is None
-    bind(db, f"codex:{OTHER}", 1, pid=FIRST, thread=OTHER)
+    sql(db, "INSERT INTO thread_addresses (thread, pid, process_key) VALUES (?, ?, 'gone')", OTHER, FIRST)
     assert tell(db, clock) == OTHER
 
 
@@ -316,7 +316,15 @@ def test_a_threads_turn_counts_from_its_latest_attempt(store, clock, state):
 # ── one at a time ────────────────────────────────────────────────────────────
 
 
-def test_a_look_that_finds_nothing_due_takes_no_writer(store, clock, begun):
+def test_a_look_that_finds_nothing_due_takes_no_writer(store, clock, monkeypatch):
+    begun, connect = [], sessions._connect
+
+    def watched(path):
+        conn = connect(path)
+        conn.set_trace_callback(lambda said: begun.append(said) if said.startswith("BEGIN") else None)
+        return conn
+
+    monkeypatch.setattr(sessions, "_connect", watched)
     assert tell(store, clock, ok=False) == THREAD and begun == ["BEGIN IMMEDIATE"]
     assert tell(store, clock) is None and begun == ["BEGIN IMMEDIATE"]
 

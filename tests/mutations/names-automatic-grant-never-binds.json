@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/sessions.py",
-  "before": "        atomic=False,\n        ranked=ranked,\n    )\n",
-  "after": "        atomic=False,\n        ranked=ranked,\n        binding=\"unbind\",\n    )\n",
+  "before": "        atomic=False,\n        ranked=ranked,\n",
+  "after": "        atomic=False,\n        binding=\"unbind\",\n        ranked=ranked,\n",
   "tests": [
     "tests/test_thread_names.py::test_an_automatic_grant_leaves_a_binding_alone"
   ]

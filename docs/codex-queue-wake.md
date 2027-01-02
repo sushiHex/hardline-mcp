@@ -409,10 +409,10 @@ is one no server issued, so `inbox` answers `unknown`.
 
 **The thread's own address counts as one of its names here,** so a session that
 never claimed one is told too. `thread_addresses` records the last server a
-top-level thread's address was granted to (`sessions.record_address`, run by the
-hook, or by the wake's first poll after the pin). It is a table of its own
-because an older revision would restore and dismiss a row in `thread_names` as a
-role. A subagent's address is not recorded: nothing wakes a subagent.
+top-level thread's address was granted to, in the grant itself
+(`sessions.register`). It is a table of its own because an older revision would
+restore and dismiss a row in `thread_names` as a role. A subagent's address is
+not recorded: nothing wakes a subagent.
 
 **What this allows.** Mail to a Codex session's address, or to a name claimed in
 it, can start a turn in that thread, also after its server has gone. A name stops

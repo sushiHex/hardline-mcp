@@ -463,26 +463,11 @@ def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[t
 _NOTICE_REST = timedelta(hours=1)  # between two attempts at one thread
 
 # Every lane of a Codex thread, with the last server granted it there: the names
-# it claimed, and its own address.
+# it claimed, and its own address, which a thread can also have claimed as a name.
 _THREAD_LANES = (
-    "(SELECT lane, thread, pid, process_key FROM thread_names UNION"
-    " SELECT 'codex:' || thread, thread, pid, process_key FROM thread_addresses)"
+    "(SELECT lane, thread, pid, process_key FROM thread_names WHERE lane != 'codex:' || thread"
+    " UNION ALL SELECT 'codex:' || thread, thread, pid, process_key FROM thread_addresses)"
 )
-
-
-def record_address(thread: str, *, db_path: Optional[Path] = None) -> None:
-    """This process serves the top-level ``thread``, if it was granted its address.
-    Looks first: the poll that calls this takes no writer to say nothing new."""
-    me = (thread, *current_identity())
-    with closing(_connect(db_path)) as conn, conn:
-        if conn.execute(
-            "SELECT 1 FROM agent_sessions WHERE lane = 'codex:' || ? AND pid = ? AND process_key = ?"
-            " AND (?, ?, ?) NOT IN (SELECT thread, pid, process_key FROM thread_addresses)",
-            me * 2,
-        ).fetchone():
-            conn.execute(
-                "INSERT OR REPLACE INTO thread_addresses (thread, pid, process_key) VALUES (?, ?, ?)", me
-            )
 
 
 def _unserved(conn, binding: sqlite3.Row, probe: Callable[..., str]) -> bool:
@@ -692,6 +677,7 @@ def _acquire(
     host_key,
     ranked: bool = False,
     binding=None,
+    pinned: Optional[str] = None,
 ) -> dict:
     pid, key = _identity(pid)
     requested = tuple(dict.fromkeys(lanes))
@@ -747,6 +733,12 @@ def _acquire(
                 accepted.append(lane)
             if ranked:  # a refused lane too: it keeps its place, if it has a row
                 rerank(conn, pid=pid, key=key, order=requested)
+            if pinned and key is not None and f"codex:{pinned}" in accepted:
+                conn.execute(  # nothing is written when it is so already
+                    "INSERT OR REPLACE INTO thread_addresses (thread, pid, process_key) SELECT ?, ?, ?"
+                    " EXCEPT SELECT thread, pid, process_key FROM thread_addresses WHERE thread = ?",
+                    (pinned, pid, key, pinned),
+                )
             bound = False
             if binding is not None and primary in accepted:
                 if binding == "unbind" or key is None:
@@ -784,6 +776,7 @@ def register(
     db_path: Optional[Path] = None,
     now_fn: Callable[[], datetime] = _default_now,
     ranked: bool = False,
+    pinned: Optional[str] = None,
 ) -> dict:
     """Acquire or refresh each requested lane; report contested ones separately.
 
@@ -791,6 +784,8 @@ def register(
     Refreshes are additive: a stale announcement cannot remove a newer claim.
     ``ranked``: the lanes are everything this process holds, oldest first, and
     the registry's order of its names is rewritten to match.
+    ``pinned``: the top-level Codex thread this process serves. Granted that
+    thread's address, it is recorded as the last server to be (``_THREAD_LANES``).
     """
     requested = list(lanes or ()) + ([lane] if lane else [])
     return _acquire(
@@ -806,6 +801,7 @@ def register(
         host_key=host_key,
         atomic=False,
         ranked=ranked,
+        pinned=pinned,
     )
 
 

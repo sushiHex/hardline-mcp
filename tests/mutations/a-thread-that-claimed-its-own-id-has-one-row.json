@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": " WHERE lane != 'codex:' || thread\"\n",
+  "after": "\"\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_thread_that_claimed_its_own_id_has_one_row_for_it"
+  ]
+}

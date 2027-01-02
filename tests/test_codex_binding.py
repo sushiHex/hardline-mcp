@@ -421,9 +421,8 @@ async def test_mail_at_an_ended_sessions_address_is_told_to_its_thread(tmp_path)
     """And to no subagent's, which nothing wakes."""
     db = tmp_path / "test.db"
     async with host(tmp_path, "parent") as parent, host(tmp_path, "child") as child:
-        # Claims no name. The hook records it before its turn; a poll does otherwise.
-        await parent("session_start", {"threadId": THREAD}, thread=THREAD, source="startup")
-        assert await held(child, subagent()) == [OTHER]
+        # One ordinary call each, and no name claimed.
+        assert THREAD in await held(parent, desktop()) and OTHER in await held(child, subagent())
         mailbox.send("claude", f"codex:{THREAD}", "waiting", db_path=db)
         mailbox.send("claude", f"codex:{OTHER}", "waiting", db_path=db)
         assert sessions.reserve_notice(db_path=db) is None, "its server is there to announce it"
@@ -519,16 +518,44 @@ def test_created_thread_identity_is_shared_by_wake_and_claims():
     assert wake.pinned() == THREAD
 
 
-def test_another_threads_id_is_not_a_name_until_this_thread_is_known(own_store, monkeypatch):
-    """Without metadata nothing says which id is this thread's own, and claiming
-    it is how a conversation would get its mail back."""
+def test_a_threads_id_is_a_name_to_that_thread_alone(own_store, monkeypatch):
+    """Also before this one is known: whose it is, nothing says yet."""
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
-    assert server._register_session_impl(OTHER, None)["ok"]
+    assert not server._register_session_impl(THREAD, None)["ok"]
     wake = codex_queue.CodexWake()
-    wake.observe({"_meta": desktop()})
+    assert wake.observe({"_meta": desktop()}) is None
     server._codex_wake[:] = [wake]
     assert server._register_session_impl(THREAD, None)["ok"]
-    spare = OTHER.replace("2", "3")
-    assert not server._register_session_impl(spare, None)["ok"]
-    assert not sessions.holders(f"codex:{spare}")
-    assert server._register_session_impl(spare.replace("-", ""), None)["ok"], "a name like any"
+    assert not server._register_session_impl(OTHER, None)["ok"]
+    assert not sessions.holders(f"codex:{OTHER}")
+    assert server._register_session_impl(OTHER.replace("-", ""), None)["ok"], "a name like any"
+
+
+def test_another_agents_name_may_look_like_a_threads_id(own_store, monkeypatch):
+    monkeypatch.setenv("HARDLINE_AGENT", "claude")
+    assert server._register_session_impl(THREAD, None)["ok"]
+
+
+@pytest.mark.anyio
+async def test_a_refused_hook_and_a_call_that_names_no_thread_announce_nothing(own_store, live, monkeypatch):
+    announce, announced = server._announce_self, []
+    monkeypatch.setattr(server, "_announce_self", lambda *a: announced.append(a) or announce(*a))
+    # Its address is another server's: every call of its own thread asks for it again.
+    sessions.register(agent="codex", lane=f"codex:{THREAD}", pid=live[0])
+    async with anyio.create_task_group() as tg:
+        wire, _ = await codex(tg, Queue())
+
+        async def ask(rid, tool, meta, **arguments):
+            announced.clear()
+            await wire.send({
+                "jsonrpc": "2.0", "id": rid, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments, "_meta": meta},
+            })
+            await wire.next(lambda m: m.get("id") == rid)
+            return len(announced)
+
+        assert await ask(1, "server_info", {}) == 0, "it names no thread"
+        assert await ask(2, "server_info", desktop()) == 1
+        for rid, meta in enumerate((desktop(OTHER), {"threadId": OTHER}), 3):  # a model's, a hook's
+            assert await ask(rid, "session_start", meta, thread=OTHER, source="resume") == 0, meta
+        tg.cancel_scope.cancel()

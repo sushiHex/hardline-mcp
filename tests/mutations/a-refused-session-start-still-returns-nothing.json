@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/server.py",
-  "before": "            if refused and tool and name != codex_queue.HOOK_TOOL:\n",
-  "after": "            if refused and tool:\n",
+  "before": "                    refusal = \"\"  # it reports to nobody\n",
+  "after": "                    pass\n",
   "tests": [
     "tests/test_codex_binding.py::test_a_second_thread_is_refused_and_the_first_keeps_its_mail"
   ]

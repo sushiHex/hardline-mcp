@@ -4,6 +4,6 @@
   "after": "        return str(",
   "tests": [
     "tests/test_thread_names.py::test_another_threads_address_bound_as_a_name_is_not_restored",
-    "tests/test_codex_binding.py::test_another_threads_id_is_not_a_name_until_this_thread_is_known"
+    "tests/test_codex_binding.py::test_a_threads_id_is_a_name_to_that_thread_alone"
   ]
 }

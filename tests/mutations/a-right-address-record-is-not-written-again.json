@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": " FROM thread_addresses WHERE thread = ?\",\n                    (pinned,",
+  "after": " FROM thread_addresses WHERE thread IS NULL AND ?\",\n                    (pinned,",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_heartbeat_does_not_write_a_right_record_again"
+  ]
+}

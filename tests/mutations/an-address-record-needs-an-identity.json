@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "            if pinned and key is not None and f\"codex:{pinned}\" in accepted:\n",
+  "after": "            if pinned and f\"codex:{pinned}\" in accepted:\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_process_without_an_identity_still_registers"
+  ]
+}

@@ -90,11 +90,15 @@ class _HardlineMCP(FastMCP):
         if _from_codex(ctx):
             refused = _codex_wake[0].observe({"name": name, "_meta": _request_meta(ctx)})
             tool = self._tool_manager.get_tool(name)
-            # ``session_start`` reports to nobody: it logs, and returns nothing.
-            if refused and tool and name != codex_queue.HOOK_TOOL:
-                refusal = _not_admitted(refused) if name.endswith("_async") else {"ok": False, "error": refused}
+            if refused and tool:
+                channel._log(f"{name} {refused}")
+                refusal = {"ok": False, "error": refused}
+                if name == codex_queue.HOOK_TOOL:
+                    refusal = ""  # it reports to nobody
+                elif name.endswith("_async"):
+                    refusal = _not_admitted(refused)
                 return tool.fn_metadata.convert_result(refusal)  # as its own results are
-            if _thread_to_adopt() or not adapters.self_agent():
+            if _thread_to_adopt() or _codex_wake[0].thread and not adapters.self_agent():
                 await _in_thread(_announce_self)
         return await super().call_tool(name, arguments)
 
@@ -608,6 +612,7 @@ def _announce_locked(agent: str, lane: str) -> str | None:
             agent=agent,
             lanes=adapters.qualify(agent, adapters._ordered(derived, adapters.claimed_lanes())),
             ranked=True,
+            pinned=_pinned_thread(),
             **adapters.host_identity(),
         )
         contested = registration.get("contested") or []
@@ -798,15 +803,15 @@ def _register_locked(
         return {"ok": False, "error": problem}
 
     label = label.strip()
-    own = _codex_wake[0].thread if _codex_wake and agent == "codex" else None
-    if own and bindings.another_threads(f"codex:{label}", own):
+    own = _codex_wake[0].thread if _codex_wake else None
+    if agent == "codex" and bindings.another_threads(f"codex:{label}", own):
         # A forked thread, or a subagent, reads its parent's address in its own
         # history, and the instructions say to claim a name it still answers to.
         return {
             "ok": False,
             "error": (
-                f"{label!r} is another Codex thread's own address, not a name to claim; "
-                f"this thread's is 'codex:{own}'"
+                f"{label!r} is a Codex thread's own address, not a name to claim; this "
+                f"session's is {f'codex:{own}' if own else 'not known yet'}"
             ),
         }
     # Ask BEFORE writing anything durable. A local refusal after the
@@ -1562,7 +1567,6 @@ def _restore_attempt() -> None:
             # The latest attempt's word: a policy replaces an older failure.
             _restoration["policy"], _restoration["failure"] = policy, None
         return
-    sessions.record_address(thread)
     agent = "codex"
     with _identity_lock:
         before = _restoration["cursor"]

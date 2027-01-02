@@ -27,10 +27,10 @@ from typing import Iterable, Optional
 from .mailbox import _connect
 
 
-def another_threads(lane: str, thread: str) -> bool:
-    """Whether ``lane`` is named as Codex writes a thread's id, and not ``thread``'s:
-    that thread's own address, so no name for ``thread`` to claim or get back. An
-    older revision may have bound it."""
+def another_threads(lane: str, thread: Optional[str]) -> bool:
+    """Whether ``lane`` is named as Codex writes a thread's id, and not ``thread``'s
+    (None: not known yet): that thread's own address, so no name for ``thread`` to
+    claim or get back. An older revision may have bound it."""
     label = lane.partition(":")[2]
     try:
         return label != thread and str(uuid.UUID(label)) == label

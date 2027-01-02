@@ -353,9 +353,6 @@ class CodexWake(announce.Announcer):
         memory only, under the lock.
         """
         meta = params.get("_meta") if isinstance(params, dict) else None
-        if isinstance(meta, dict) and params.get("name") == HOOK_TOOL \
-                and "x-codex-turn-metadata" not in meta:
-            return None  # a hook's call: the tool itself decides (pin_from_hook)
         thread, turn = _parse(meta)
         with self._lock:
             named = dict.fromkeys((self.thread, thread, _uuid(turn.get("thread_id"))))
@@ -366,6 +363,9 @@ class CodexWake(announce.Announcer):
                     f"than one is named: {', '.join(named)}. Each needs a server of its "
                     "own: restart this session to get one"
                 )
+            if isinstance(meta, dict) and params.get("name") == HOOK_TOOL \
+                    and "x-codex-turn-metadata" not in meta:
+                return None  # a hook's call: the tool itself decides (pin_from_hook)
             self.thread = self.thread or thread
             if thread and _top_level(meta, thread, turn):
                 if self.address is None:

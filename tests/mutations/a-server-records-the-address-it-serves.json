@@ -1,8 +1,9 @@
 {
-  "file": "hardline_mcp/server.py",
-  "before": "    sessions.record_address(thread)\n",
-  "after": "",
+  "file": "hardline_mcp/sessions.py",
+  "before": "            if pinned and key is not None and f\"codex:{pinned}\" in accepted:\n",
+  "after": "            if False:\n",
   "tests": [
+    "tests/test_unserved_threads.py::test_a_threads_own_address_is_told_of_as_a_name_is",
     "tests/test_unserved_threads.py::test_only_a_top_level_threads_server_is_recorded",
     "tests/test_codex_binding.py::test_mail_at_an_ended_sessions_address_is_told_to_its_thread"
   ]
