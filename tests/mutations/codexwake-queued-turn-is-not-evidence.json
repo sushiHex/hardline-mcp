@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/codex_queue.py",
-  "before": "            self.turn = _uuid(turn.get(\"turn_id\")) or self.turn\n",
-  "after": "            if turn.get(\"turn_trigger\") == \"queue\":\n                self.outstanding = None\n            self.turn = _uuid(turn.get(\"turn_id\")) or self.turn\n",
+  "before": "                self.turn = _uuid(turn.get(\"turn_id\")) or self.turn\n",
+  "after": "                if turn.get(\"turn_trigger\") == \"queue\":\n                    self.outstanding = None\n                self.turn = _uuid(turn.get(\"turn_id\")) or self.turn\n",
   "tests": [
     "tests/test_codex_queue.py::test_only_the_receipt_releases_a_notice_not_a_queued_turn"
   ]

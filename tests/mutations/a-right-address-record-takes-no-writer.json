@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "            \" AND (?, ?, ?) NOT IN (SELECT thread, pid, process_key FROM thread_addresses)\",\n            me * 2,\n",
+  "after": "            \"\",\n            me,\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_record_that_is_right_takes_no_writer"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            if len(named) > 1:\n",
+  "after": "            if len(named) > 1:\n                if self.address is None:\n                    self._unpinned(meta, turn)\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_call_naming_two_threads_is_refused_and_teaches_nothing",
+    "tests/test_codex_queue.py::test_a_thread_id_that_disagrees_with_its_turn_metadata_is_ignored"
+  ]
+}

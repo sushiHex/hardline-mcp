@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    sessions.record_address(thread)\n",
+  "after": "",
+  "tests": [
+    "tests/test_unserved_threads.py::test_only_a_top_level_threads_server_is_recorded",
+    "tests/test_codex_binding.py::test_mail_at_an_ended_sessions_address_is_told_to_its_thread"
+  ]
+}

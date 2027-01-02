@@ -87,15 +87,14 @@ class _HardlineMCP(FastMCP):
         else the server answers to that thread before the tool can send, read or
         dispatch anything. Every other client's call goes straight to its tool."""
         ctx = self.get_context()
-        client = ctx.request_context.session.client_params
-        if _codex_wake and client is not None and client.clientInfo.name == codex_queue.CLIENT:
+        if _from_codex(ctx):
             refused = _codex_wake[0].observe({"name": name, "_meta": _request_meta(ctx)})
             tool = self._tool_manager.get_tool(name)
             # ``session_start`` reports to nobody: it logs, and returns nothing.
             if refused and tool and name != codex_queue.HOOK_TOOL:
                 refusal = _not_admitted(refused) if name.endswith("_async") else {"ok": False, "error": refused}
                 return tool.fn_metadata.convert_result(refusal)  # as its own results are
-            if _thread_to_adopt():
+            if _thread_to_adopt() or not adapters.self_agent():
                 await _in_thread(_announce_self)
         return await super().call_tool(name, arguments)
 
@@ -573,7 +572,7 @@ def _announce_self(agent: str | None = None) -> str | None:
     thread calls it, so it does not appear as a live session by being spawned.
     """
     agent = agent or adapters.self_agent()
-    if not agent and _thread_to_adopt():
+    if not agent and _codex_wake and _codex_wake[0].thread:
         agent = "codex"  # only Codex names a thread
         adapters.declare_agent(agent)
     if not agent:
@@ -595,7 +594,7 @@ _identity_lock = threading.Lock()
 def _thread_to_adopt() -> str | None:
     """The Codex thread this server should answer to and does not yet, or None.
     A ``HARDLINE_AGENT_LABEL`` keeps its precedence."""
-    thread = _codex_wake[0].thread() if _codex_wake else None
+    thread = _codex_wake[0].thread if _codex_wake else None
     if adapters.fixed_label() or adapters.self_agent() not in (None, "codex"):
         return None
     return thread if thread != adapters.reproducible_lane_suffix() else None
@@ -799,8 +798,8 @@ def _register_locked(
         return {"ok": False, "error": problem}
 
     label = label.strip()
-    own = _codex_wake[0].thread() if _codex_wake and agent == "codex" else None
-    if own and label != own and codex_queue.is_thread_id(label):
+    own = _codex_wake[0].thread if _codex_wake and agent == "codex" else None
+    if own and bindings.another_threads(f"codex:{label}", own):
         # A forked thread, or a subagent, reads its parent's address in its own
         # history, and the instructions say to claim a name it still answers to.
         return {
@@ -1456,6 +1455,12 @@ def _pinned_thread() -> str | None:
     return _codex_wake[0].pinned() if _codex_wake else None
 
 
+def _from_codex(ctx: "Context | None") -> bool:
+    """Whether Codex made this request: only its calls name a thread."""
+    client = ctx.request_context.session.client_params if ctx is not None else None
+    return bool(_codex_wake) and client is not None and client.clientInfo.name == codex_queue.CLIENT
+
+
 def _request_meta(ctx: "Context | None") -> dict | None:
     """The current request's ``_meta`` as Codex sent it, or None."""
     try:
@@ -1557,6 +1562,7 @@ def _restore_attempt() -> None:
             # The latest attempt's word: a policy replaces an older failure.
             _restoration["policy"], _restoration["failure"] = policy, None
         return
+    sessions.record_address(thread)
     agent = "codex"
     with _identity_lock:
         before = _restoration["cursor"]
@@ -2107,9 +2113,11 @@ async def session_start(thread: str = "", source: str = "", ctx: Context | None 
     # announced, not whenever the model first calls hardline. It waits at most a
     # few seconds for an attempt already running; the wake's poll finishes
     # whatever is left.
-    own, why = codex_queue.hook_thread(_request_meta(ctx), thread, source)
-    if own is None or not _codex_wake:
-        channel._log(f"session_start ignored: {why or 'no Codex connection'}")
+    own, why = None, "not a Codex connection"
+    if _from_codex(ctx):
+        own, why = codex_queue.hook_thread(_request_meta(ctx), thread, source)
+    if own is None:
+        channel._log(f"session_start ignored: {why}")
         return ""
     outcome = _codex_wake[0].pin_from_hook(own)
     channel._log(f"session_start ({source}): {outcome} {own}")

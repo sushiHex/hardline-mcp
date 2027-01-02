@@ -119,7 +119,7 @@ async def test_an_unpinned_shape_is_stored_and_a_pin_clears_it(lane):
     queue = Queue()
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
-        await call(wire, thread=OTHER, source=None)
+        assert "error" not in await call(wire, source=None)
         await _until(lambda: (facts().get("last_route_reason") or "").startswith("unpinned: "))
         assert "_meta keys [sessionId, threadId, x-codex-turn-metadata];" in facts()["last_route_reason"]
         assert facts().get("last_route") is None
@@ -148,7 +148,7 @@ async def test_a_top_level_call_after_a_subagents_clears_the_stored_mark(lane):
     queue = Queue()
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
-        await call(wire, thread=OTHER, source="subagent")
+        assert "error" not in await call(wire, source="subagent")
         await _until(lambda: facts().get("last_route") == delivery.NOT_TOP_LEVEL)
         await call(wire)
         # Before any notice could write a route over it: the pin itself clears it.

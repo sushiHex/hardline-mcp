@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/sessions.py",
-  "before": "\"SELECT lane, pid, process_key FROM thread_names WHERE thread = ?\", (thread,)",
-  "after": "\"SELECT lane, pid, process_key FROM thread_names WHERE thread = ? AND lane IN\"\n                \" (SELECT recipient FROM messages WHERE acked_at IS NULL)\", (thread,)",
+  "before": "FROM {_THREAD_LANES} WHERE thread = ?\",\n",
+  "after": "FROM {_THREAD_LANES} WHERE thread = ? AND lane IN\"\n                \" (SELECT recipient FROM messages WHERE acked_at IS NULL)\",\n",
   "tests": [
     "tests/test_unserved_threads.py::test_a_dead_server_costs_one_notice_however_much_mail_arrives"
   ]

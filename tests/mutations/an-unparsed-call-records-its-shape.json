@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/codex_queue.py",
-  "before": "                if self.address is None:\n                    self._unpinned(",
-  "after": "                if self.address is None and thread:\n                    self._unpinned(",
+  "before": "            elif self.address is None:\n                self._unpinned(",
+  "after": "            elif self.address is None and thread:\n                self._unpinned(",
   "tests": [
     "tests/test_subagent_lanes.py::test_a_call_codex_hardly_described_is_recorded_too[malformed]",
     "tests/test_subagent_lanes.py::test_a_call_codex_hardly_described_is_recorded_too[not-a-dict]"

@@ -1,9 +1,10 @@
 {
   "file": "hardline_mcp/server.py",
-  "before": "    if not agent and _thread_to_adopt():\n",
+  "before": "    if not agent and _codex_wake and _codex_wake[0].thread:\n",
   "after": "    if False:\n",
   "tests": [
     "tests/test_codex_binding.py::test_a_first_call_that_dispatches_is_answered_at_the_threads_address[desktop]",
-    "tests/test_codex_binding.py::test_the_hook_alone_gives_a_session_its_address"
+    "tests/test_codex_binding.py::test_the_hook_alone_gives_a_session_its_address",
+    "tests/test_codex_binding.py::test_a_fixed_label_keeps_its_precedence[unidentified]"
   ]
 }

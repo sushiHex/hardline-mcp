@@ -4,7 +4,7 @@
   "after": "    if False:\n",
   "tests": [
     "tests/test_thread_names.py::test_a_thread_without_a_source_is_top_level_only_as_its_own_root[parent]",
-    "tests/test_thread_names.py::test_a_desktop_thread_pins_and_only_a_second_one_is_refused",
+    "tests/test_thread_names.py::test_a_server_serves_the_first_thread_a_call_names",
     "tests/test_codex_binding.py::test_untrusted_evidence_cannot_replace_a_pinned_turn"
   ]
 }

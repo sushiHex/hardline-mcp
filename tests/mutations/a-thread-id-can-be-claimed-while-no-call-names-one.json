@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/server.py",
-  "before": "    if own and label != own and codex_queue.is_thread_id(label):\n",
-  "after": "    if label != own and codex_queue.is_thread_id(label):\n",
+  "before": "    if own and bindings.another_threads(f\"codex:{label}\", own):\n",
+  "after": "    if bindings.another_threads(f\"codex:{label}\", own):\n",
   "tests": [
     "tests/test_codex_binding.py::test_another_threads_id_is_not_a_name_until_this_thread_is_known"
   ]

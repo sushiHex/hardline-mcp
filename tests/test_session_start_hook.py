@@ -72,13 +72,16 @@ def test_the_hook_pins_as_a_first_top_level_call_does():
     assert w.pin_from_hook(THREAD) == "already"
 
 
-def test_a_second_thread_from_the_hook_leaves_the_first_ones_pin():
-    """A fork or a clear in the same connection: never migrate."""
+@pytest.mark.parametrize("source, pin", [("user", "already"), ("subagent", "pinned")])
+def test_a_second_thread_from_the_hook_is_not_served(source, pin):
+    """A fork or a clear in the same connection, whoever called first: never migrate."""
     w = codex_queue.CodexWake(queue=Queue())
-    w.observe({"_meta": meta()})
+    assert w.observe({"_meta": meta(source=source)}) is None
+    before = w.pinned()
     assert w.pin_from_hook(OTHER) == "conflict"
-    assert w.pinned() == w.thread() == THREAD
-    assert w.pin_from_hook(THREAD) == "already"
+    assert w.pinned() == before and w.thread == THREAD
+    assert w.pin_from_hook(THREAD) == pin
+    assert w.pinned() == THREAD
 
 
 def test_the_wake_leaves_the_hook_s_call_to_the_tool():

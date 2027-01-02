@@ -336,6 +336,8 @@ def survey(
                 row.update(outcome="held", reason=None)
             elif not mine and (state := probe(row["pid"], row["process_key"])) != DEAD:
                 row.update(outcome="blocked", reason=f"writer {state} (pid {row['pid']})")
+            elif bindings.another_threads(lane, thread):
+                row.update(outcome="blocked", reason="it is another Codex thread's own address")
             elif refusal := _refusal(conn, lane, pid, probe):
                 # Held here is memory, not a grant: a held lane can be
                 # contested in the registry, and adopting it would exempt
@@ -460,10 +462,34 @@ def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[t
 
 _NOTICE_REST = timedelta(hours=1)  # between two attempts at one thread
 
+# Every lane of a Codex thread, with the last server granted it there: the names
+# it claimed, and its own address.
+_THREAD_LANES = (
+    "(SELECT lane, thread, pid, process_key FROM thread_names UNION"
+    " SELECT 'codex:' || thread, thread, pid, process_key FROM thread_addresses)"
+)
+
+
+def record_address(thread: str, *, db_path: Optional[Path] = None) -> None:
+    """This process serves the top-level ``thread``, if it was granted its address.
+    Looks first: the poll that calls this takes no writer to say nothing new."""
+    me = (thread, *current_identity())
+    with closing(_connect(db_path)) as conn, conn:
+        if conn.execute(
+            "SELECT 1 FROM agent_sessions WHERE lane = 'codex:' || ? AND pid = ? AND process_key = ?"
+            " AND (?, ?, ?) NOT IN (SELECT thread, pid, process_key FROM thread_addresses)",
+            me * 2,
+        ).fetchone():
+            conn.execute(
+                "INSERT OR REPLACE INTO thread_addresses (thread, pid, process_key) VALUES (?, ?, ?)", me
+            )
+
 
 def _unserved(conn, binding: sqlite3.Row, probe: Callable[..., str]) -> bool:
-    """No server will announce mail at this bound name: the one that held it is
+    """No server will announce mail at this thread's lane: the one that held it is
     DEAD, and no process may be holding it now, this one included."""
+    if bindings.another_threads(binding["lane"], binding["thread"]):
+        return False  # this thread's next server would not get it back (``survey``)
     return probe(binding["pid"], binding["process_key"]) == DEAD and not _refusal(
         conn, binding["lane"], None, probe
     )
@@ -476,7 +502,7 @@ def _due_thread(conn, now: datetime, probe: Callable[..., str]) -> Optional[str]
     a clock set back since. Tried longest ago goes first, so a thread that keeps
     failing starves no other."""
     rows = conn.execute(
-        "SELECT n.lane, n.thread, n.pid, n.process_key FROM thread_names n"
+        f"SELECT n.lane, n.thread, n.pid, n.process_key FROM {_THREAD_LANES} n"
         " LEFT JOIN thread_notices t ON t.thread = n.thread AND t.lane = n.lane"
         " WHERE (SELECT MAX(id) FROM messages WHERE recipient = n.lane AND acked_at IS NULL)"
         " > COALESCE(t.told_id, 0)"
@@ -513,9 +539,10 @@ def reserve_notice(
             if thread is None:
                 return None
             bound = conn.execute(
-                "SELECT lane, pid, process_key FROM thread_names WHERE thread = ?", (thread,)
+                f"SELECT lane, pid, process_key, thread FROM {_THREAD_LANES} WHERE thread = ?",
+                (thread,),
             ).fetchall()
-            names = [tuple(r) for r in bound if _unserved(conn, r, probe)]
+            names = [tuple(r)[:3] for r in bound if _unserved(conn, r, probe)]
             # Two statements, not INSERT OR REPLACE: what it was told stays.
             conn.executemany(
                 "INSERT OR IGNORE INTO thread_notices (thread, lane, tried_at) VALUES (?, ?, '')",

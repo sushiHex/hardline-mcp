@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    return _codex_wake[0].pinned() if _codex_wake else None\n",
+  "after": "    return _codex_wake[0].thread if _codex_wake else None\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_only_a_top_level_threads_server_is_recorded"
+  ]
+}

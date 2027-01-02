@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            if len(named) > 1:\n",
+  "after": "            if len(named) > 1 and thread and _top_level(meta, thread, turn):\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_second_thread_is_refused_and_the_first_keeps_its_mail[parent-first]",
+    "tests/test_thread_names.py::test_a_server_serves_the_first_thread_a_call_names"
+  ]
+}

@@ -1,8 +1,0 @@
-{
-  "file": "hardline_mcp/codex_queue.py",
-  "before": "            if thread is None or not _top_level(meta, thread, turn):\n",
-  "after": "            if thread is None or (self.address is None and not _top_level(meta, thread, turn)):\n",
-  "tests": [
-    "tests/test_thread_names.py::test_a_desktop_thread_pins_and_only_a_second_one_is_refused"
-  ]
-}

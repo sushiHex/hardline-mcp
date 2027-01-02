@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if _from_codex(ctx):\n        own, why = ",
+  "after": "    if _codex_wake:\n        own, why = ",
+  "tests": [
+    "tests/test_codex_binding.py::test_another_clients_session_start_and_metadata_change_nothing[unidentified]"
+  ]
+}

@@ -1,11 +1,11 @@
 {
   "file": "hardline_mcp/codex_queue.py",
-  "before": "            if thread is None or not _top_level(meta, thread, turn):\n",
-  "after": "            if thread is None:\n",
+  "before": "            if thread and _top_level(meta, thread, turn):\n",
+  "after": "            if thread:\n",
   "tests": [
     "tests/test_codex_queue.py::test_only_a_top_level_thread_becomes_the_address[subagent]",
     "tests/test_codex_queue.py::test_only_a_top_level_thread_becomes_the_address[no-source]",
     "tests/test_codex_route_facts.py::test_a_wake_never_pinned_writes_only_that_it_is_not_top_level",
-    "tests/test_thread_names.py::test_a_desktop_thread_pins_and_only_a_second_one_is_refused"
+    "tests/test_thread_names.py::test_a_server_serves_the_first_thread_a_call_names"
   ]
 }

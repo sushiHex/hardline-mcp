@@ -19,7 +19,7 @@ from hardline_mcp import adapters, channel, codex_queue, jobs, mailbox, server, 
 from hardline_mcp.procid import ALIVE, DEAD, UNKNOWN
 from test_channel import LANE, is_push, serving
 from test_claude_inbox import nonce_of
-from test_codex_queue import OTHER, THREAD, Queue
+from test_codex_queue import OTHER, THREAD, Queue, meta
 from test_mailbox import Clock
 from test_thread_names import GONE, bind
 
@@ -46,6 +46,20 @@ def store(db, state):
 @pytest.fixture
 def clock():
     return Clock(datetime(2027, 1, 1, 12, tzinfo=timezone.utc))
+
+
+@pytest.fixture
+def begun(monkeypatch):
+    """Every BEGIN this process's ``sessions`` connections say."""
+    said, connect = [], sessions._connect
+
+    def watched(path):
+        conn = connect(path)
+        conn.set_trace_callback(lambda text: said.append(text) if text.startswith("BEGIN") else None)
+        return conn
+
+    monkeypatch.setattr(sessions, "_connect", watched)
+    return said
 
 
 def mail(db, lane) -> int:
@@ -128,6 +142,65 @@ def test_a_sibling_neither_silences_a_due_name_nor_is_told_for_a_live_server(sto
     assert tell(store, clock) is None, "one attempt an hour, whichever name is due"
     clock.tick(1)
     assert tell(store, clock) == THREAD, "a, told already, silenced b"
+
+
+def test_a_threads_own_address_is_told_of_as_a_name_is(db, clock, state):
+    lane = f"codex:{THREAD}"
+    mail(db, lane)
+    sessions.register(agent="codex", lane=lane, db_path=db)
+    sessions.record_address(THREAD, db_path=db)
+    assert tell(db, clock) is None, "its server is there to announce it"
+    state[os.getpid()] = DEAD
+    assert tell(db, clock) == THREAD
+    mail(db, lane)
+    clock.tick(2 * HOUR)
+    assert tell(db, clock) is None, "one notice per dead server"
+
+
+def test_an_address_is_recorded_by_the_server_it_was_granted_to(db, state):
+    def recorded():
+        return sql(db, "SELECT thread, pid FROM thread_addresses")
+
+    lane = f"codex:{THREAD}"
+    state[ELSE] = ALIVE
+    sessions.register(agent="codex", lane=lane, pid=ELSE, db_path=db)
+    sessions.record_address(THREAD, db_path=db)
+    assert recorded() == []
+    state[ELSE] = DEAD
+    for _ in range(2):
+        sessions.register(agent="codex", lane=lane, db_path=db)
+        sessions.record_address(THREAD, db_path=db)
+        assert recorded() == [(THREAD, os.getpid())]
+        sql(db, "UPDATE thread_addresses SET pid = ?", ELSE)  # an earlier server's
+
+
+def test_a_record_that_is_right_takes_no_writer(db, state, begun):
+    sessions.register(agent="codex", lane=f"codex:{THREAD}", db_path=db)
+    begun.clear()
+    sessions.record_address(THREAD, db_path=db)
+    assert len(begun) == 1
+    sessions.record_address(THREAD, db_path=db)
+    assert len(begun) == 1
+
+
+def test_only_a_top_level_threads_server_is_recorded(own_store, monkeypatch):
+    monkeypatch.setenv("HARDLINE_AGENT", "codex")
+    wake = codex_queue.CodexWake(queue=Queue())
+    server._codex_wake[:] = [wake]
+    for source, recorded in (("subagent", []), ("user", [(THREAD,)])):
+        assert wake.observe({"_meta": meta(source=source)}) is None
+        assert server._announce_self() == f"codex:{THREAD}"
+        server._restore_pending()
+        assert sql(own_store, "SELECT thread FROM thread_addresses") == recorded, source
+
+
+def test_another_threads_address_claimed_as_a_name_is_not_told_of(db, clock, state):
+    """This thread's next server would not get it back (``sessions.survey``)."""
+    mail(db, f"codex:{OTHER}")
+    bind(db, f"codex:{OTHER}", 1, pid=FIRST)
+    assert tell(db, clock) is None
+    bind(db, f"codex:{OTHER}", 1, pid=FIRST, thread=OTHER)
+    assert tell(db, clock) == OTHER
 
 
 # ── how often ────────────────────────────────────────────────────────────────
@@ -243,15 +316,7 @@ def test_a_threads_turn_counts_from_its_latest_attempt(store, clock, state):
 # ── one at a time ────────────────────────────────────────────────────────────
 
 
-def test_a_look_that_finds_nothing_due_takes_no_writer(store, clock, monkeypatch):
-    begun, connect = [], sessions._connect
-
-    def watched(path):
-        conn = connect(path)
-        conn.set_trace_callback(lambda said: begun.append(said) if said.startswith("BEGIN") else None)
-        return conn
-
-    monkeypatch.setattr(sessions, "_connect", watched)
+def test_a_look_that_finds_nothing_due_takes_no_writer(store, clock, begun):
     assert tell(store, clock, ok=False) == THREAD and begun == ["BEGIN IMMEDIATE"]
     assert tell(store, clock) is None and begun == ["BEGIN IMMEDIATE"]
 

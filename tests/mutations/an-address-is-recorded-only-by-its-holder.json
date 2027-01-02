@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "\"SELECT 1 FROM agent_sessions WHERE lane = 'codex:' || ? AND pid = ? AND process_key = ?\"\n",
+  "after": "\"SELECT 1 WHERE ? || ? || ? != ''\"\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_an_address_is_recorded_by_the_server_it_was_granted_to"
+  ]
+}

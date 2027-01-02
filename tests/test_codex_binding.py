@@ -28,6 +28,7 @@ _SERVER = """
 from hardline_mcp import adapters, codex_queue, server
 adapters.ask_codex = lambda *a, **kw: {"ok": True, "reply": "stub"}
 codex_queue.CodexWake.send = lambda *a: None
+adapters.queue_codex = lambda *a: {"ok": False, "error": "stub"}
 server.serve()
 """
 
@@ -51,8 +52,9 @@ async def host(root, name, *, label="", agent="codex", extra="", client=codex_qu
         async def call(tool, meta=None, **arguments):
             result = await session.call_tool(tool, arguments, meta=meta)
             assert not result.isError, result.content
-            if tool == "session_start":
-                return result.content[0].text
+            if tool == "session_start":  # adds nothing to the conversation, whatever it did
+                assert [c.text for c in result.content] == [""]
+                return None
             # One shape for every answer, a refusal's included: text, no structure.
             assert result.structuredContent is None
             return json.loads(result.content[0].text)
@@ -69,9 +71,15 @@ def subagent(thread=OTHER, root=THREAD):
     return desktop(thread, session=root, parent_thread_id=root, thread_source="subagent")
 
 
+async def you(call, meta):
+    """What this call's server says it is; a refusal fails here, and is shown."""
+    listing = await call("list_agents", meta)
+    assert "you" in listing, listing
+    return listing["you"]
+
+
 async def held(call, meta):
-    """The lanes this call's server says it holds; none if it was refused."""
-    return (await call("list_agents", meta)).get("you", {}).get("held_lanes", [])
+    return (await you(call, meta))["held_lanes"]
 
 
 async def result_of(call, meta):
@@ -163,41 +171,52 @@ async def test_a_subagents_address_is_used_and_marked_as_never_woken(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_a_second_thread_is_refused_and_the_first_keeps_its_mail(tmp_path):
+@pytest.mark.parametrize("first, second", [
+    pytest.param(desktop(), desktop(OTHER), id="two-sessions"),
+    pytest.param(desktop(), subagent(), id="parent-first"),
+    pytest.param(subagent(THREAD, OTHER), desktop(OTHER), id="child-first"),
+])
+async def test_a_second_thread_is_refused_and_the_first_keeps_its_mail(tmp_path, first, second):
     db = tmp_path / "test.db"
     async with host(tmp_path, "a") as call:
-        before = (await call("list_agents", desktop()))["you"]
+        before = await held(call, first)
         mailbox.send("claude", f"codex:{THREAD}", "for the first", db_path=db)
         for tool, arguments in [
             ("inbox", {"agent": "codex"}),
             ("send", {"from_agent": "codex", "to_agent": "claude", "message": "no"}),
             ("register_session", {"label": "theirs"}),
             ("list_agents", {}),
+            ("server_info", {}),
             ("ask_codex_async", {"from_agent": "codex", "prompt": "no"}),
         ]:
-            refused = await call(tool, desktop(OTHER), **arguments)
+            refused = await call(tool, second, **arguments)
             assert refused.get("ok") is False, f"{tool} was let in"
             assert THREAD in refused["error"] and OTHER in refused["error"]
             if tool == "ask_codex_async":
                 assert refused.get("accepted") is False and refused.get("dispatched") is False
-        assert await call("session_start", desktop(OTHER), thread=OTHER, source="resume") == ""
+        for meta in (second, {"threadId": OTHER}):  # a model's call, and the hook's
+            await call("session_start", meta, thread=OTHER, source="resume")
         assert not jobs.listing_with_counts(db_path=db)[0]
         assert [r["recipient"] for r in mailbox.recipients(db_path=db)] == [f"codex:{THREAD}"]
-        assert (await call("list_agents", desktop()))["you"] == before
-        got = await call("inbox", desktop(), agent="codex")
+        assert await held(call, first) == before and before[-1] == THREAD
+        assert not sessions.holders(f"codex:{OTHER}", db_path=db)
+        got = await call("inbox", first, agent="codex")
         assert [m["body"] for m in got["messages"]] == ["for the first"]
-        assert await result_of(call, desktop()) == f"codex:{THREAD}"
+        assert await result_of(call, first) == f"codex:{THREAD}"
 
 
 @pytest.mark.anyio
 async def test_a_call_naming_two_threads_is_refused_and_teaches_nothing(tmp_path):
     db = tmp_path / "test.db"
     async with host(tmp_path, "a") as call:
-        refused = await call("inbox", desktop(THREAD, thread_id=OTHER), agent="codex")
-        assert refused.get("ok") is False and "two Codex threads" in refused["error"]
+        both = desktop(THREAD, thread_id=OTHER, thread_source="subagent")
+        refused = await call("inbox", both, agent="codex")
+        assert refused.get("ok") is False and THREAD in refused["error"] and OTHER in refused["error"]
         assert not sessions.holders(f"codex:{THREAD}", db_path=db)
         assert not sessions.holders(f"codex:{OTHER}", db_path=db)
-        assert (await call("list_agents", desktop(OTHER)))["you"]["lane_suffix"] == OTHER
+        after = await you(call, {"threadId": OTHER})
+        assert after["lane_suffix"] == OTHER
+        assert after["delivery"] == "none", "marked as never woken, by a call that was refused"
 
 
 def _without(meta, *fields):
@@ -211,7 +230,7 @@ def _without(meta, *fields):
 async def test_a_call_that_names_no_thread_uses_the_launchers_lane(tmp_path, meta):
     db = tmp_path / "test.db"
     async with host(tmp_path, "a") as call:
-        launcher, *more = await held(call, meta) or [""]
+        launcher, *more = await held(call, meta)
         assert launcher.startswith("shared-project.") and not more
         mailbox.send("claude", f"codex:{launcher}", "by the launcher", db_path=db)
         got = await call("inbox", meta, agent="codex")
@@ -231,8 +250,8 @@ async def test_a_call_that_names_no_thread_uses_the_launchers_lane(tmp_path, met
 async def test_a_thread_named_without_turn_metadata_still_has_its_address(tmp_path):
     """Everything about the turn renamed or gone: no wake, but no lost mail."""
     async with host(tmp_path, "a") as call:
-        you = (await call("list_agents", {"threadId": THREAD}))["you"]
-        assert you["lane_suffix"] == THREAD and you["delivery"] == "none"
+        me = await you(call, {"threadId": THREAD})
+        assert me["lane_suffix"] == THREAD and me["delivery"] == "none"
 
 
 @pytest.mark.anyio
@@ -292,12 +311,14 @@ sessions.instance_state = lambda pid, key: procid.UNKNOWN if pid == {os.getpid()
 
 
 @pytest.mark.anyio
-async def test_a_fixed_label_keeps_its_precedence(tmp_path):
+@pytest.mark.parametrize("agent", ["codex", ""], ids=["declared", "unidentified"])
+async def test_a_fixed_label_keeps_its_precedence(tmp_path, agent):
+    """From a first call that dispatches, also where only it says this is Codex."""
     db = tmp_path / "test.db"
-    async with host(tmp_path, "fixed", label="fixed") as call:
+    async with host(tmp_path, "fixed", label="fixed", agent=agent) as call:
+        assert await result_of(call, desktop()) == "codex:fixed"
         await call("session_start", {"threadId": THREAD}, thread=THREAD, source="resume")
         assert await held(call, desktop()) == ["fixed"]
-        assert await result_of(call, desktop()) == "codex:fixed"
         assert not sessions.holders(f"codex:{THREAD}", db_path=db)
 
 
@@ -334,25 +355,30 @@ async def test_repeated_hooks_keep_one_grant(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_the_hook_alone_gives_a_session_its_address(tmp_path):
+@pytest.mark.parametrize("label, address", [("", THREAD), ("fixed", "fixed")])
+async def test_the_hook_alone_gives_a_session_its_address(tmp_path, label, address):
     """Before its turn begins, so mail sent to it is announced to it."""
     db = tmp_path / "test.db"
-    async with host(tmp_path, "a", agent="") as call:
+    async with host(tmp_path, "a", agent="", label=label) as call:
         assert not sessions.live(db_path=db)
         await call("session_start", {"threadId": THREAD}, thread=THREAD, source="startup")
-        assert sessions.holders(f"codex:{THREAD}", db_path=db)
+        assert sessions.holders(f"codex:{address}", db_path=db)
 
 
 @pytest.mark.anyio
-async def test_another_clients_session_start_and_metadata_change_nothing(tmp_path):
+@pytest.mark.parametrize("agent", ["claude", ""], ids=["declared", "unidentified"])
+async def test_another_clients_session_start_and_metadata_change_nothing(tmp_path, agent):
     db = tmp_path / "test.db"
-    async with host(tmp_path, "a", agent="claude", client="claude-code") as call:
-        hook = {"threadId": THREAD}
-        assert await call("session_start", hook, thread=THREAD, source="startup") == ""
+    async with host(tmp_path, "a", agent=agent, client="claude-code") as call:
+        async def me(meta=None):
+            said = await you(call, meta)
+            return said["agent"], said["lane_suffix"], said["held_lanes"]
+
+        before = await me()
         for thread in (THREAD, OTHER):
-            launcher, *more = await held(call, desktop(thread)) or [""]
-            assert launcher.startswith("shared-project.") and not more
-        assert not sessions.holders(f"codex:{THREAD}", db_path=db)
+            await call("session_start", {"threadId": thread}, thread=thread, source="startup")
+            assert await me(desktop(thread)) == before
+        assert {s["agent"] for s in sessions.live(db_path=db)} == {agent} - {""}
 
 
 @pytest.mark.anyio
@@ -369,6 +395,41 @@ async def test_created_thread_reconnects_without_a_hook(tmp_path):
         (message,) = got["messages"]
         assert message["recipient"] == address and message["acked_at"]
         assert message["body"] == "waiting"
+        with anyio.move_on_after(30):  # the wake's first poll after the call
+            while "review" not in await held(resume, created()):
+                await anyio.sleep(0.05)
+        assert "review" in await held(resume, created())
+
+
+@pytest.mark.anyio
+async def test_a_result_is_read_by_the_threads_next_server(tmp_path):
+    async with host(tmp_path, "original") as call:
+        job = await call("ask_codex_async", desktop(), from_agent="codex", prompt="stub")
+        assert job["accepted"] and job["lane"] == f"codex:{THREAD}"
+        with anyio.fail_after(30):
+            while (await call("job_status", desktop(), job_id=job["job_id"]))["job"]["state"] != "completed":
+                await anyio.sleep(0.05)
+    async with host(tmp_path, "resume") as call:
+        got = await call("inbox", desktop(), agent="codex")
+        assert [m["recipient"] for m in got["messages"]] == [job["lane"]]
+        assert job["job_id"] in got["messages"][0]["body"]
+        assert (await call("job_result", desktop(), job_id=job["job_id"]))["result"]["reply"] == "stub"
+
+
+@pytest.mark.anyio
+async def test_mail_at_an_ended_sessions_address_is_told_to_its_thread(tmp_path):
+    """And to no subagent's, which nothing wakes."""
+    db = tmp_path / "test.db"
+    async with host(tmp_path, "parent") as parent, host(tmp_path, "child") as child:
+        # Claims no name. The hook records it before its turn; a poll does otherwise.
+        await parent("session_start", {"threadId": THREAD}, thread=THREAD, source="startup")
+        assert await held(child, subagent()) == [OTHER]
+        mailbox.send("claude", f"codex:{THREAD}", "waiting", db_path=db)
+        mailbox.send("claude", f"codex:{OTHER}", "waiting", db_path=db)
+        assert sessions.reserve_notice(db_path=db) is None, "its server is there to announce it"
+    told = sessions.reserve_notice(db_path=db)
+    assert told and (told["thread"], [name[0] for name in told["names"]]) == (THREAD, [f"codex:{THREAD}"])
+    assert sessions.reserve_notice(db_path=db) is None
 
 
 @pytest.mark.anyio
@@ -410,7 +471,8 @@ async def test_a_conflict_while_a_job_is_admitted_leaves_its_result_readable(lan
         job = await answer(job)
         assert job["accepted"] and job["lane"] == f"codex:{THREAD}"
         with anyio.fail_after(30):
-            while not (got := await answer(await ask("inbox", desktop(), agent="codex")))["messages"]:
+            while not (got := await answer(await ask("inbox", desktop(), agent="codex"))).get("messages"):
+                assert "messages" in got, got
                 await anyio.sleep(0.02)
         assert job["job_id"] in got["messages"][0]["body"]
         tg.cancel_scope.cancel()
@@ -427,8 +489,10 @@ def test_created_thread_requires_consistent_inner_and_outer_ids(field, value):
         container[field] = value
     assert codex_queue.thread_of(data) is None
     wake = codex_queue.CodexWake()
-    wake.observe({"_meta": data})
-    assert wake.pinned() is None
+    refused = wake.observe({"_meta": data})
+    assert bool(refused) == (value == OTHER and field in ("threadId", "thread_id"))
+    named = None if refused or field == "threadId" else THREAD
+    assert (wake.thread, wake.pinned()) == (named, None)
 
 
 @pytest.mark.parametrize("data", [
@@ -451,10 +515,7 @@ def test_untrusted_evidence_cannot_replace_a_pinned_turn(data):
 def test_created_thread_identity_is_shared_by_wake_and_claims():
     wake = codex_queue.CodexWake()
     assert codex_queue.thread_of(created()) == THREAD
-    wake.observe({"_meta": created()})
-    assert wake.pinned() == THREAD
-    assert wake.observe({"_meta": created(OTHER, session=THREAD)}) is None
-    assert wake.observe({"_meta": created(OTHER)})
+    assert wake.observe({"_meta": created()}) is None
     assert wake.pinned() == THREAD
 
 
@@ -470,3 +531,4 @@ def test_another_threads_id_is_not_a_name_until_this_thread_is_known(own_store, 
     spare = OTHER.replace("2", "3")
     assert not server._register_session_impl(spare, None)["ok"]
     assert not sessions.holders(f"codex:{spare}")
+    assert server._register_session_impl(spare.replace("-", ""), None)["ok"], "a name like any"

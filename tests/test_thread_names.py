@@ -43,10 +43,11 @@ def elsewhere(wake, store, live):
 
 
 def ctx_of(data):
-    """A tool Context whose request's ``_meta`` is ``data``."""
-    return SimpleNamespace(
-        request_context=SimpleNamespace(meta=SimpleNamespace(model_dump=lambda **_: data))
-    )
+    """A tool Context of Codex's request whose ``_meta`` is ``data``."""
+    client = SimpleNamespace(clientInfo=SimpleNamespace(name=codex_queue.CLIENT))
+    return SimpleNamespace(request_context=SimpleNamespace(
+        meta=SimpleNamespace(model_dump=lambda **_: data), session=SimpleNamespace(client_params=client)
+    ))
 
 
 def ctx(thread=THREAD, source="user"):
@@ -274,6 +275,16 @@ def test_a_second_threads_call_does_not_stop_restoration(wake, store):
     assert wake.observe({"_meta": meta(thread=OTHER)}), "another top-level thread was let in"
     server._restore_pending()
     assert adapters.claimed_lanes() == ("a",)
+
+
+def test_another_threads_address_bound_as_a_name_is_not_restored(wake, store):
+    """An older revision lets this thread claim it. Its own id is a name like any."""
+    for seq, lane in enumerate(("codex:a", f"codex:{OTHER}", f"codex:{THREAD}"), 1):
+        bind(store, lane, seq)
+    server._restore_pending()
+    assert adapters.claimed_lanes() == ("a", THREAD)
+    assert server._restoration["outcomes"][f"codex:{OTHER}"][0] == "blocked"
+    assert not sessions.holders(f"codex:{OTHER}", db_path=store)
 
 
 def test_a_changed_candidate_is_skipped_and_the_next_one_restored(wake, store, monkeypatch):
@@ -860,16 +871,17 @@ def test_a_thread_without_a_source_is_top_level_only_as_its_own_root(data, expec
     assert codex_queue.thread_of(data) == expected
 
 
-def test_a_desktop_thread_pins_and_only_a_second_one_is_refused():
+def test_a_server_serves_the_first_thread_a_call_names():
+    """Whatever its kind. Only whether it is woken can change, from no to yes."""
     w = codex_queue.CodexWake(queue=lambda thread, text: {"ok": True})
-    assert w.observe({"_meta": desktop(session=OTHER)}) is None  # a child calls first
+    assert w.observe({"_meta": desktop(session=OTHER)}) is None  # a child's call
     assert w.observe({"_meta": desktop(parent_thread_id=OTHER)}) is None
-    assert w.pinned() is None and w.thread() == THREAD, "it has an address, and no wake"
-    assert w.observe({"_meta": desktop(turn_id=TURN)}) is None
-    assert w.pinned() == THREAD
-    assert w.turn == TURN  # the turn a notice is steered into
-    assert w.observe({"_meta": desktop(thread=OTHER, session=THREAD)}) is None  # its child
-    assert w.observe({"_meta": desktop(thread=OTHER, parent_thread_id=THREAD)}) is None
-    refused = w.observe({"_meta": desktop(thread=OTHER)}) or ""
-    assert THREAD in refused and OTHER in refused
-    assert w.pinned() == w.thread() == THREAD and w.turn == TURN
+    assert w.pinned() is None and w.thread == THREAD, "it has an address, and no wake"
+    for named, pinned in ((desktop(OTHER), None), (desktop(turn_id=TURN), THREAD),
+                          (desktop(OTHER), THREAD), (desktop(OTHER, session=THREAD), THREAD),
+                          (desktop(OTHER, parent_thread_id=THREAD), THREAD)):
+        refused = w.observe({"_meta": named})
+        assert bool(refused) == (named["threadId"] == OTHER), named
+        assert not refused or THREAD in refused and OTHER in refused
+        assert (w.thread, w.pinned()) == (THREAD, pinned)
+    assert w.turn == TURN, "the turn a notice is steered into"

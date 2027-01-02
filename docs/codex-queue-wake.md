@@ -49,11 +49,12 @@ content.
 
 ### The address: pinned, from positive evidence
 
-The server hands every Codex `tools/call` to `CodexWake.observe` before the tool
-runs (`_HardlineMCP.call_tool`). It pins the address to the first
-`_meta.threadId` that:
-- comes from a top-level thread, as its `x-codex-turn-metadata` says;
-- parses as a UUID.
+Every Codex tool call is attributed before its tool runs (`_HardlineMCP.call_tool`
+hands it to `CodexWake.observe`), except `session_start`, which does it itself.
+The first `_meta.threadId` that parses as a UUID is the thread this server
+serves, for good. Its wake is pinned to that thread once a call shows that it is
+a top-level one, as its `x-codex-turn-metadata` says; until then, and for a
+subagent always, nothing is announced.
 
 A parent marker or conflicting identity fields disqualify a request. The same
 rule decides the pin, the turn a notice is steered into, and which claimed names
@@ -71,14 +72,14 @@ Codex session's address is its thread" in
   absence of parent markers. A child carrying its root's session ID fails.
 - Other named sources, including subagents and empty strings, are not top-level.
 
-A different qualifying UUID later is a **conflict**. Its call is refused, and
-nothing else changes: the address never migrates, and the pinned thread is woken
-as before. Until the pin there is nothing to wake: absence is not evidence. A
-caller with neither a `user` source nor its root's own session is never armed.
-Such a server writes
-a route row with no `last_route`, whose reason, `unpinned: ...`, names the
-keys its call carried, their kinds, and which identifiers equal `threadId`,
-never a value. That row is the evidence the Desktop rule was built from:
+A different UUID later, of whatever kind of thread, is a **conflict**. Its call
+is refused before anything is recorded from it: the server never migrates, and
+its thread is woken as before. Until the pin there is nothing to wake: absence
+is not evidence. A caller with neither a `user` source nor its root's own session
+is never armed. Such a server writes a route row with no `last_route`, whose
+reason, `unpinned: ...`, names the keys its call carried, their kinds, and which
+identifiers equal `threadId`, never a value. That row is the evidence the
+Desktop rule was built from:
 `thread_source` is an optional, client-supplied field of `thread/start`,
 which Desktop leaves out and Codex never defaults.
 
@@ -91,7 +92,7 @@ wake's fulfil at once (`_last_fulfil` reset). See "A Codex thread's names" in
 
 A pin from a tool call waits for the model to call hardline. A session that
 never does - a resumed tab whose model has no reason to - is never armed, and
-its names come back only once mail has it told ("A name whose server has
+its lanes come back only once mail has it told ("A name whose server has
 gone"). Every Reloaded relaunch of an embedded
 (`--no-daemon`) Codex tab starts such a server. A Codex `SessionStart` hook
 closes the gap:
@@ -137,13 +138,14 @@ thread: spawned subagents get `SubagentStart`, other subagents no start hook
 user's hook configuration, trusted as the rest of it is.
 
 **What it pins.** Exactly what a first top-level call pins (`CodexWake._pin`).
-A hook naming another thread on a connection already pinned changes nothing.
-`observe` leaves the hook's call to the tool, so it does not mark the server
-unpinned. The tool returns nothing, so nothing is added to the conversation.
+A hook naming another thread than the one this server serves changes nothing,
+nor does a call from any client but Codex, which is not read. `observe` leaves
+the hook's call to the tool, so it does not mark the server unpinned. The tool
+returns nothing, so nothing is added to the conversation.
 
 **What it does not do.** A resumed session that is never prompted has no first
-turn, so the hook does not run. Mail to one of its claimed names starts that
-turn ("A name whose server has gone", below). The hook's design record is in
+turn, so the hook does not run. Mail to its address, or to a name it claimed,
+starts that turn ("A name whose server has gone", below). The hook's design record is in
 `research/codex-session-start/`.
 
 ### The notice: constant text and a nonce
@@ -405,10 +407,18 @@ proves and grants nothing: the turn it starts pins the new server, the names com
 back as after any first call, and that server announces from then on. Its receipt
 is one no server issued, so `inbox` answers `unknown`.
 
-**What claiming a name allows.** In a Codex session, claiming a name lets mail
-to it start a turn in that thread, also after the server that claimed it has
-gone, until `release_session`. A release cannot recall a notice already queued,
-or being queued.
+**The thread's own address counts as one of its names here,** so a session that
+never claimed one is told too. `thread_addresses` records the last server a
+top-level thread's address was granted to (`sessions.record_address`, run by the
+hook, or by the wake's first poll after the pin). It is a table of its own
+because an older revision would restore and dismiss a row in `thread_names` as a
+role. A subagent's address is not recorded: nothing wakes a subagent.
+
+**What this allows.** Mail to a Codex session's address, or to a name claimed in
+it, can start a turn in that thread, also after its server has gone. A name stops
+at `release_session`, which cannot recall a notice already queued, or being
+queued. The address has no such end; only a session started with
+`HARDLINE_AGENT_LABEL` is never given one.
 This was first rejected as a default, because any sender can then start a turn
 on whatever host next serves the thread. It is the default since 2027-01-01,
 after a resumed session missed its mail: a live session's wake already let a
@@ -482,8 +492,8 @@ sessions too.
   the inbox shows what the session still holds. Harmless.
 - **Hardline restart** (MCP reconnect): the in-memory outstanding notice is
   forgotten, so at most one extra notice per restart.
-- **Disconnect or session end:** no process, no waking, but for the names the
-  thread claimed ("A name whose server has gone"). Liveness is derived.
+- **Disconnect or session end:** no process, no waking, but for the
+  thread's address and the names it claimed ("A name whose server has gone"). Liveness is derived.
 - **The receipt never arrives.** Waking stays paused and delivery reads
   `unreceipted`; the session still sees all mail at its next inbox call.
   - A failed or unconfirmed attempt is sent again, the same notice, at a
@@ -507,7 +517,7 @@ sessions too.
     agent-created root with consistent thread and session IDs;
   - ignored from a subagent, a child's session, a parent, an empty source, a
     missing source without a session, a non-UUID, or a non-Codex client;
-  - a second UUID's call is refused, and the first is still woken;
+  - any second UUID's call is refused, and the first is still woken;
   - nothing is queued before the pin.
 - **Notice:**
   - exactly the constant text plus nonce;

@@ -63,13 +63,14 @@ _ids = iter(range(100, 100000))
 
 
 async def call(wire, **kw):
-    """A Codex tools/call carrying its turn metadata, answered like any other."""
+    """A Codex tools/call carrying its turn metadata: what it was answered."""
     rid = next(_ids)
     await wire.send({
         "jsonrpc": "2.0", "id": rid, "method": "tools/call",
         "params": {"name": "server_info", "arguments": {}, "_meta": meta(**kw)},
     })
-    await wire.next(lambda m: m.get("id") == rid)
+    answer = (await wire.next(lambda m: m.get("id") == rid))["result"]
+    return json.loads(answer["content"][0]["text"])
 
 
 async def codex(tg, queue, steer=None):
@@ -158,7 +159,7 @@ async def test_only_a_top_level_thread_becomes_the_address(lane, kw):
     queue = Queue()
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
-        await call(wire, **kw)
+        assert "error" not in await call(wire, **kw), "not woken is not refused"
         mailbox.send("claude", lane, "hello")
         await queue.none_beyond(0)
         assert wake.address is None
@@ -171,7 +172,7 @@ async def test_a_second_top_level_threads_call_leaves_the_first_ones_wake_workin
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
         await call(wire)
-        await call(wire, thread=OTHER, turn=TURN2)
+        assert (await call(wire, thread=OTHER, turn=TURN2)).get("ok") is False
         mailbox.send("claude", lane, "hello")
         thread, text = await queue.wait(1)
         assert thread == THREAD and wake.turn is None, "the other thread's turn was taken"
@@ -490,8 +491,9 @@ def test_a_thread_id_that_disagrees_with_its_turn_metadata_is_ignored():
     wake = codex_queue.CodexWake(queue=Queue())
     mixed = meta()
     mixed["x-codex-turn-metadata"]["thread_id"] = OTHER
-    wake.observe({"_meta": mixed})
-    assert wake.address is None
+    mixed["x-codex-turn-metadata"]["thread_source"] = "subagent"
+    assert wake.observe({"_meta": mixed})
+    assert wake.address is wake.thread is None and wake.routes == {}, "refused, and learnt from"
 
 
 # ── steering a busy turn (rev 3) ────────────────────────────────────────────
