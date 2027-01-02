@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "FROM messages WHERE recipient = n.lane AND acked_at IS NULL)",
+  "after": "FROM messages WHERE acked_at IS NULL)",
+  "tests": [
+    "tests/test_unserved_threads.py::test_mail_at_another_name_makes_none_due"
+  ]
+}

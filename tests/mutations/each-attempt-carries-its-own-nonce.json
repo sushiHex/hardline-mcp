@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "codex_queue.notice(secrets.token_hex(8))",
+  "after": "codex_queue.notice(\"0\" * 16)",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_notice_codex_refused_is_queued_again_later"
+  ]
+}

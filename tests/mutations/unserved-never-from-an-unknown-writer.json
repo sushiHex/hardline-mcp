@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "return probe(binding[\"pid\"], binding[\"process_key\"]) == DEAD and not _refusal(",
+  "after": "return probe(binding[\"pid\"], binding[\"process_key\"]) != ALIVE and not _refusal(",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_name_whose_server_may_live_is_left_to_it[unknown]"
+  ]
+}

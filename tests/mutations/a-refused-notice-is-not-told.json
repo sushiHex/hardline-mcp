@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if result.get(\"ok\"):\n        sessions.notice_told(reservation)\n",
+  "after": "    if True:\n        sessions.notice_told(reservation)\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_notice_codex_refused_is_queued_again_later"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "binding[\"process_key\"]) == DEAD and not _refusal(\n        conn, binding[\"lane\"], None, probe\n    )\n",
+  "after": "binding[\"process_key\"]) == DEAD\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_name_another_process_may_hold_is_left_to_it",
+    "tests/test_unserved_threads.py::test_a_name_live_work_is_owed_to_is_left_alone"
+  ]
+}

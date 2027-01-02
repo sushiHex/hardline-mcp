@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if adapters.agent_command(\"codex\").source == \"bare\":\n",
+  "after": "    if False:\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_server_without_codex_leaves_the_attempt_to_another"
+  ]
+}

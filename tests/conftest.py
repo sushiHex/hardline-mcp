@@ -260,6 +260,28 @@ def _no_codex_isolation_probes(monkeypatch, request):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_real_codex_queue(monkeypatch, request):
+    """`codex queue` puts a turn into a real thread: no offline test may run it.
+    Failed again at the end, since a server logs what its wakes raise."""
+    if _real_probes_for(request.module.__name__):
+        yield
+        return
+    from hardline_mcp import adapters
+
+    run, reached = adapters._run_cmd, []
+
+    def guarded(argv, **kwargs):
+        if argv[1:2] == ["queue"]:
+            reached.append(argv)
+            raise AssertionError(f"an offline test ran the real codex queue: {argv}")
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(adapters, "_run_cmd", guarded)
+    yield reached
+    assert not reached, "an offline test ran the real codex queue"
+
+
 @pytest.fixture
 def child():
     """A live process that is not this one. It ends with this one, too: its

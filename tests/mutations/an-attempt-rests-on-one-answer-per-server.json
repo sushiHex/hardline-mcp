@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "    # with no name to reserve.\n    probe = functools.lru_cache(maxsize=None)(instance_state)\n",
+  "after": "    # with no name to reserve.\n    probe = _refusing_probe()\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_an_attempt_rests_on_one_answer_per_server"
+  ]
+}

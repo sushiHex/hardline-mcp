@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "SET told_pid = ?, told_key = ?, told_id = ?",
+  "after": "SET told_pid = ?, told_key = ?, told_id = MAX(?, (SELECT MAX(id) FROM messages))",
+  "tests": [
+    "tests/test_unserved_threads.py::test_mail_that_comes_while_codex_answers_is_not_covered"
+  ]
+}

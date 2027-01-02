@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "names = [tuple(r) for r in bound if _unserved(conn, r, probe)]",
+  "after": "names = [tuple(r) for r in bound]",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_sibling_neither_silences_a_due_name_nor_is_told_for_a_live_server"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        if _due_thread(conn, now_fn(), probe) is None:\n            return None\n",
+  "after": "",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_look_that_finds_nothing_due_takes_no_writer"
+  ]
+}

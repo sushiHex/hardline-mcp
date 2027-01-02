@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "\" WHERE thread = ? AND lane = ? AND tried_at = ?\",",
+  "after": "\" WHERE thread = ? AND lane = ? AND ? IS NOT NULL\",",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_late_answer_does_not_settle_a_later_attempt"
+  ]
+}

@@ -55,8 +55,10 @@ with their mail.
   repeated for you: that could send a message twice.
 - **The first call after a recovery may miss mail to a claimed name.** The names
   come back just after that call, and the mail is then announced as usual.
-- **An idle session is not woken until its next hardline call** after its server
-  or the bridge died: that call is what starts the new server. Mail waits.
+- **An idle session is woken only for the names it claimed** after its server or
+  the bridge died, by [any other server running](codex-queue-wake.md#a-name-whose-server-has-gone),
+  usually within a minute. Other mail waits for its next hardline call, which is
+  what starts the new server.
 - **An async job dies with the server that ran it**, as it does over stdio, and
   is reported lost.
 - **The bridge is shared.** While it is down, no Codex session has hardline. The
