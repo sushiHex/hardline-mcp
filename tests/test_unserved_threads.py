@@ -277,7 +277,8 @@ def test_two_servers_at_once_make_one_attempt(store, clock, monkeypatch):
 
     monkeypatch.setattr(sessions, "_due_thread", together)
     with ThreadPoolExecutor(2) as servers:
-        got = list(servers.map(lambda _: tell(store, clock), range(2)))
+        # Neither is told: that alone would keep the second from trying.
+        got = list(servers.map(lambda _: tell(store, clock, ok=False), range(2)))
     assert sorted(got, key=bool) == [None, THREAD], got
 
 
