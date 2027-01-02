@@ -671,18 +671,17 @@ def derived_lane_suffix() -> str:
     Codex sets neither variable. Its MCP child gets a deliberately minimal
     environment - 22 variables, of which the only relevant ones are whatever
     the registration's own env block puts there. There is no session id, no
-    thread id, nothing unique. So for a Codex session the lane cannot come from
-    the environment at all, and every one of them shared the unqualified name
-    ``codex``.
+    thread id, nothing unique. Codex names the thread in each call instead, so
+    a server answers to it from its first call on (``adopt_thread``).
 
-    It can come from the PROCESS. Each session spawns its own hardline over
-    stdio, so the thing that spawned this one IS the session: its pid paired
-    with its creation time is unique, stable for as long as the session lives,
-    and needs no cooperation from the agent whatsoever. That is
-    ``parent_lane_suffix``.
+    Until then, and wherever no call names one, the lane comes from the
+    PROCESS. Each session spawns its own hardline over stdio, so the thing that
+    spawned this one IS the session: its pid paired with its creation time is
+    unique, stable for as long as the session lives, and needs no cooperation
+    from the agent whatsoever. That is ``parent_lane_suffix``.
 
-    Order: an explicit ``HARDLINE_AGENT_LABEL`` pin, then a session id the host
-    supplied, then the parent. Earlier entries are better only because they
+    Order: an explicit ``HARDLINE_AGENT_LABEL`` pin, then a thread or session id
+    the host supplied, then the parent. Earlier entries are better only because they
     survive more: a Claude session id outlives a ``/mcp`` reconnect, where the
     parent-derived lane does not change either - the parent is the same process
     - but a full restart is a new session under both.
@@ -690,14 +689,39 @@ def derived_lane_suffix() -> str:
     return reproducible_lane_suffix() or parent_lane_suffix()
 
 
+def fixed_label() -> str:
+    """The ``HARDLINE_AGENT_LABEL`` pin, or ""."""
+    return os.environ.get("HARDLINE_AGENT_LABEL", "").strip()
+
+
+# The derived lanes of a Codex server that answers to its thread: the ones it had
+# before, then the thread id. Rebound whole, so no reader sees one without the other.
+_thread_lanes: tuple[str, ...] = ()
+
+
+def adopt_thread(thread: str, kept: Iterable[str]) -> None:
+    """Answer to ``thread``, once the registry has granted this process its lane.
+    ``kept`` are the derived lanes it held until now: mail may be on its way to
+    them, so they stay its own."""
+    global _thread_lanes
+    _thread_lanes = (*kept, thread)
+
+
+def derived_lanes() -> tuple[str, ...]:
+    """Every lane this process has without claiming it, oldest first."""
+    return _thread_lanes or tuple(filter(None, [derived_lane_suffix()]))
+
+
 def reproducible_lane_suffix() -> str:
     """The derived lane a relaunch derives again: a ``HARDLINE_AGENT_LABEL``
-    pin, or one from the host's session id (a Claude conversation keeps its id
-    across ``--resume`` and reconnects). "" for a parent-derived lane, which
-    ends with its launcher."""
-    label = os.environ.get("HARDLINE_AGENT_LABEL", "").strip()
+    pin, a Codex thread's id, or one from the host's session id (a Claude
+    conversation keeps its id across ``--resume`` and reconnects). "" for a
+    parent-derived lane, which ends with its launcher."""
+    label = fixed_label()
     if label:
         return label
+    if _thread_lanes:
+        return _thread_lanes[-1]
     session_id = conversation_id()
     if session_id:
         project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
@@ -1016,7 +1040,7 @@ def prepare_restoration(labels: Iterable[str], order: list[tuple[str, int]]) -> 
     also holds, so it is still true when ``publish_restoration`` applies it."""
     with _claim_lock:
         claims, restored = _with_restored(_claimed_lanes, _restored, labels, order)
-    return Restoration(_ordered(derived_lane_suffix(), claims), claims, restored)
+    return Restoration(_ordered(derived_lanes(), claims), claims, restored)
 
 
 def publish_restoration(prepared: Restoration) -> None:
@@ -1095,8 +1119,9 @@ def declare_agent(agent: str) -> None:
 def reset_claimed_lanes() -> None:
     """Forget every runtime claim and declaration. For tests; process-local
     state must not leak between them the way an env var cannot."""
-    global _restored
+    global _restored, _thread_lanes
     with _claim_lock:
+        _thread_lanes = ()
         _claimed_lanes.clear()
         _pending_claims.clear()
         _restored = frozenset()
@@ -1125,20 +1150,19 @@ def held_lanes() -> tuple[str, ...]:
     stranding that lanes exist to prevent, so a rename adds a name rather than
     replacing one.
 
-    Ordered oldest first: derived lane, then each claim in the order made. A
+    Ordered oldest first: derived lanes, then each claim in the order made. A
     claim of the derived name itself takes its place among the claims, so the
     last lane is always the one ``lane_suffix`` answers to - the order the
     registry is written in.
     """
     with _claim_lock:
         claims = list(_claimed_lanes)  # unique: claim_lane never repeats one
-    return _ordered(derived_lane_suffix(), claims)
+    return _ordered(derived_lanes(), claims)
 
 
-def _ordered(derived: str, claims: list[str]) -> tuple[str, ...]:
-    """The derived lane first unless it is itself a claim, then the claims."""
-    lanes = [derived] if derived and derived not in claims else []
-    return tuple(lanes + list(claims))
+def _ordered(derived: Iterable[str], claims: Iterable[str]) -> tuple[str, ...]:
+    """The derived lanes first unless themselves claims, then the claims."""
+    return (*(lane for lane in derived if lane not in claims), *claims)
 
 
 def recipients_before_claim(agent: str, label: str) -> tuple[str, ...]:

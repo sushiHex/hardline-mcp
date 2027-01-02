@@ -168,7 +168,7 @@ def start() -> None:
 
     Only where the code can change under it, which is a checkout, and only for
     a Claude session: the offer rests on its inbox wake, and what a Codex wake
-    knows (its thread, its turn, that it was stopped) is in its process alone.
+    knows (its thread, its turn) is in its process alone.
     """
     pid, key = procid.current_identity()
     if key is None or not (_ROOT / ".git").exists() or adapters.self_agent() != "claude":

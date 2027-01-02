@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "            elif bindings.another_threads(lane, thread):\n                row.update(outcome=\"blocked\", reason=\"it is another Codex thread's own address\")\n",
+  "after": "",
+  "tests": [
+    "tests/test_thread_names.py::test_another_threads_address_bound_as_a_name_is_not_restored"
+  ]
+}

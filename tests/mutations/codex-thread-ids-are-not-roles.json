@@ -1,0 +1,10 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if agent == \"codex\" and bindings.another_threads(f\"codex:{label}\", own):\n",
+  "after": "    if False:\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_subagents_address_is_used_and_marked_as_never_woken",
+    "tests/test_codex_binding.py::test_reconnect_fork_and_live_exclusion",
+    "tests/test_codex_binding.py::test_a_threads_id_is_a_name_to_that_thread_alone"
+  ]
+}

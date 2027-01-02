@@ -50,12 +50,11 @@ from the host or `HARDLINE_AGENT`. Recognized Claude, Codex, and Hermes launcher
 can supply identity automatically. Unknown hosts can declare it explicitly.
 
 Automatic lane selection prefers `HARDLINE_AGENT_LABEL`, then a host session
-ID, then a parent process identity. A runtime claim selects the current name.
+ID (for Codex the thread's, from its first call on), then a parent process
+identity. A runtime claim selects the current name.
 For a fixed role across reconnects, configure both `HARDLINE_AGENT` and
 `HARDLINE_AGENT_LABEL` in that client's server environment. Give concurrent
-sessions distinct labels. A Codex session should claim its label before
-dispatching async work: until then results are addressed to its
-parent-derived lane, which a reconnect does not derive again (#90).
+sessions distinct labels.
 
 Claims and automatic registration use the same atomic ownership check. A
 foreign holder whose liveness is `alive` or `unknown` blocks acquisition, as
@@ -178,7 +177,8 @@ sender or recipient. Inbox responses also include `first_message_id`,
 tool's options plus `from_agent` and an optional correlation `label`. Pass your
 bare agent name; the receipt's `lane` records the completion destination selected
 at acceptance. That's the session's derived lane where a relaunch derives it
-again (a `HARDLINE_AGENT_LABEL` pin or a Claude conversation id), so a result
+again (a `HARDLINE_AGENT_LABEL` pin, a Claude conversation id or a Codex
+thread id), so a result
 outlives a relaunch and is never left at a released claim; otherwise it's the
 session's current name. A `label` may be reused; the returned `job_id`
 identifies one run.

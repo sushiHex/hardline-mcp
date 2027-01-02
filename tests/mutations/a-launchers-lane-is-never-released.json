@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    derived = adapters.derived_lanes()\n    if label in derived",
+  "after": "    derived = (adapters.derived_lane_suffix(),)\n    if label in derived",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_call_that_names_no_thread_uses_the_launchers_lane[none]"
+  ]
+}

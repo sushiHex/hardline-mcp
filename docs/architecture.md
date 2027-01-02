@@ -71,8 +71,9 @@ lane instead where a relaunch derives it again (see the mitigations under
 stable instance addresses below).
 
 **Where identity comes from**, in order: an explicit `HARDLINE_AGENT_LABEL`
-pin, then a session id the host supplied, then the process that spawned this
-one. A runtime claim selects the current name. For hosts without a session ID,
+pin, then a thread or session id the host supplied (Codex names its thread in
+each call, so from the first one on), then the process that spawned this one. A
+runtime claim selects the current name. For hosts without a session ID,
 one verified ancestry snapshot supplies the launcher identity and recognized
 agent name together. Cached identities prevent reparenting from changing the
 session's address or lifetime binding.
@@ -257,9 +258,9 @@ Mitigations short of a migration, both built (2026-10-13):
   pending claim's grant has no caller to return to; its backlog arrives as
   mail and wakes the session.
 - **Address new completions to the derived lane rather than the latest role,
-  where a relaunch derives it again:** a `HARDLINE_AGENT_LABEL` pin or a
-  Claude conversation id (`server._result_lane`). Every current reader holds
-  that lane. A parent-derived lane (Codex, Hermes) ends with its launcher,
+  where a relaunch derives it again:** a `HARDLINE_AGENT_LABEL` pin, a
+  Claude conversation id or a Codex thread id (`server._result_lane`). Every
+  current reader holds that lane. A parent-derived lane ends with its launcher,
   while a claimed name can be claimed again after a restart, so there the
   claim stays the address. The derived lane is preferred only while this
   process holds it uncontested. I first argued that check was redundant,
@@ -314,8 +315,10 @@ part: 121 unread messages sit on 52 such lanes. For 117 of them, exactly one
 top-level Codex thread in that folder started before the message and was still
 active after it, so the conversation most likely went on under a new lane
 (matched by folder and time, not proven for each message). Claimed names do come
-back (#100), but most of these sessions never claimed one. What to build is open
-again; #145 proposes the thread id as the address.
+back (#100), but most of these sessions never claimed one. So a Codex session's
+address is now its thread id (#145; "A Codex session's address is its thread" in
+`docs/session-continuity.md`). It is reproducible, not immutable, as the review
+said: the ownership rule still decides which server holds it.
 
 The narrower piece that needs no format change, registering a parent-derived
 lane at its first call rather than at startup (#109), was reviewed the same

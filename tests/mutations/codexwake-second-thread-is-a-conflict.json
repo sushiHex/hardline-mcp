@@ -1,8 +1,10 @@
 {
   "file": "hardline_mcp/codex_queue.py",
-  "before": "        self.stopped = True\n",
-  "after": "        self.address = thread\n",
+  "before": "            if len(named) > 1:\n",
+  "after": "            if len(named) > 1:\n                self.thread = self.address = thread\n",
   "tests": [
-    "tests/test_codex_queue.py::test_a_second_top_level_thread_stops_waking_rather_than_migrating"
+    "tests/test_codex_queue.py::test_a_second_top_level_threads_call_leaves_the_first_ones_wake_working",
+    "tests/test_codex_binding.py::test_a_second_thread_is_refused_and_the_first_keeps_its_mail",
+    "tests/test_codex_binding.py::test_a_conflict_while_a_job_is_admitted_leaves_its_result_readable"
   ]
 }

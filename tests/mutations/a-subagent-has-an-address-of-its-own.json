@@ -1,0 +1,10 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            self.thread = self.thread or thread\n",
+  "after": "            if thread and _top_level(meta, thread, turn):\n                self.thread = self.thread or thread\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_parallel_first_calls_inbox_and_results[parent-subagent]",
+    "tests/test_codex_binding.py::test_a_first_call_that_dispatches_is_answered_at_the_threads_address[subagent]",
+    "tests/test_codex_binding.py::test_a_thread_named_without_turn_metadata_still_has_its_address"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if adapters.fixed_label() or adapters.self_agent() not in (None, \"codex\"):\n",
+  "after": "    if adapters.self_agent() not in (None, \"codex\"):\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_fixed_label_keeps_its_precedence"
+  ]
+}

@@ -91,8 +91,8 @@ notice exactly as if you had typed it.
   app-server client started without `threadSource` is one only when it has no
   `parent_thread_id` and its `session_id` is its own thread id (Codex Desktop,
   #114; see [Codex queue wake](codex-queue-wake.md)). Until then, nothing
-  can be queued, but for a name the thread claimed before a restart: mail to
-  it starts a turn there, until `release_session`
+  can be queued, but for the address a thread had before a restart and the names
+  it claimed: mail to one starts a turn there, for a name until `release_session`
   ([why](codex-queue-wake.md#a-name-whose-server-has-gone)). A Codex
   `SessionStart` hook arms it at the session's first turn instead, before the
   model calls anything

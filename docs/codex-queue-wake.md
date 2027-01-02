@@ -20,6 +20,7 @@ Rev 3 steers the notice into a busy turn first ("Steering a busy turn").
 | Codex hooks | No idle wake. In 0.162.1 every event but `SessionEnd` accepts `async: true` for command hooks (`hooks/src/engine/discovery.rs:533-540`), but none starts a turn; a synchronous `Stop` only continues the current one. |
 | End to end, as built (`test_live_watch.py::test_codex_queue_wake_end_to_end`) | Codex spawned hardline as its MCP server. One `list_agents` call pinned the thread. Mail arrived, and hardline queued the notice. Codex started a turn nobody requested, the model called `inbox(receipt=...)`, acked, and checked again. The receipt was recorded, about 21 s from send to completed turn. A thread started over the app-server without `threadSource` is unclassified and was correctly never adopted; the TUI passes `user`. |
 | `codex queue` into a resumed thread that has had no turn since (2027-01-01, codex-cli 0.180.0, app-server) | Quiet for 15 s as a control; the message queued then started a turn in 3.4 s. One queued while nothing served the thread started a turn on the resume alone. End to end (`test_live_watch.py::test_a_resumed_codex_thread_is_told_of_mail_its_ended_server_never_announced`): a thread claimed a name and its server ended; mail sent then was read and acked 24 s after the thread was resumed, with nothing typed. |
+| A subagent and its parent (2027-01-02, codex-cli 0.180.0, `codex exec`, stdio and the bridge) | The subagent called hardline first. Each thread had a server of its own, answered to its own address and sent as it; only the parent's was recorded in `thread_addresses`. |
 
 ## The idea in one paragraph
 
@@ -49,45 +50,50 @@ content.
 
 ### The address: pinned, from positive evidence
 
-`channel.tap` gains one generic hook: every `tools/call`'s params go to
-`client["on_call"]` if a transport set one. The tap knows nothing about Codex.
-`CodexWake.observe` pins the address to the first `_meta.threadId` that:
-- comes from a top-level thread, as its `x-codex-turn-metadata` says;
-- parses as a UUID.
+Every Codex tool call is attributed before its tool runs (`_HardlineMCP.call_tool`
+hands it to `CodexWake.observe`), except `session_start`, which does it itself.
+The first `_meta.threadId` that parses as a UUID is the thread this server
+serves, for good. Its wake is pinned to that thread once a call shows that it is
+a top-level one, as its `x-codex-turn-metadata` says; until then, and for a
+subagent always, nothing is announced.
 
-A thread is top-level when its `thread_source` is `user`. When no
-`thread_source` is sent at all (Codex Desktop, #114), it is top-level when it
-has no `parent_thread_id` and its `session_id` equals its own `thread_id`.
-Codex gives every child thread its root's `session_id`, never its own
-(`core/src/session/session.rs:959-980`, rust-v0.164.0). A top-level fork gets
-a fresh one, so it is a root of its own, as a TUI fork is. Any other source,
-including an empty one, is not top-level. Names a Desktop thread claimed
-before this rule have no binding, so they come back on their own only after
-the thread claims them once more.
+A parent marker or conflicting identity fields disqualify a request. The same
+rule decides the pin, the turn a notice is steered into, and which claimed names
+are bound to the thread. The mailbox address needs `_meta.threadId` alone ("A
+Codex session's address is its thread" in
+[session-continuity.md](session-continuity.md)), so a subagent has one and no wake.
 
-A different qualifying UUID later is a **conflict**. No notice is reserved
-after it, for the life of the connection, and the conflict is logged; the
-address never migrates. A notice already reserved when the conflict is seen is
-still queued to the pinned thread. Until the pin
-there is nothing to wake: absence is not evidence. A caller with neither a
-`user` source nor its root's own session is never armed. Such a server writes
-a route row with no `last_route`, whose reason, `unpinned: ...`, names the
-keys its call carried, their kinds, and which identifiers equal `threadId`,
-never a value. That row is the evidence the Desktop rule was built from:
+- A `user` request can omit the session ID. Any supplied ID must agree.
+- A Desktop request without a source needs a turn `session_id` equal to the
+  thread UUID. A top-level fork gets its own root session.
+- An independent Desktop thread created by an agent carries
+  `thread_source="agent_created_thread"`. Require all four IDs to match:
+  `_meta.threadId`, `_meta.sessionId`, and the turn's `thread_id` and
+  `session_id`. A real Desktop probe confirmed these equalities and the
+  absence of parent markers. A child carrying its root's session ID fails.
+- Other named sources, including subagents and empty strings, are not top-level.
+
+A different UUID later, of whatever kind of thread, is a **conflict**. Its call
+is refused before anything is recorded from it: the server never migrates, and
+its thread is woken as before. Until the pin there is nothing to wake: absence
+is not evidence. A caller with neither a `user` source nor its root's own session
+is never armed. Such a server writes a route row with no `last_route`, whose
+reason, `unpinned: ...`, names the keys its call carried, their kinds, and which
+identifiers equal `threadId`, never a value. That row is the evidence the
+Desktop rule was built from:
 `thread_source` is an optional, client-supplied field of `thread/start`,
 which Desktop leaves out and Codex never defaults.
 
 The pinned thread is also what this session's claimed names are bound to, and
 what its next server restores them for: the first poll after the pin runs the
-wake's fulfil at once (`_last_fulfil` reset), and a conflict stops restoration
-as it stops notices. See "A Codex thread's names" in
+wake's fulfil at once (`_last_fulfil` reset). See "A Codex thread's names" in
 [session-continuity.md](session-continuity.md).
 
 ### Pinned at the first turn: the SessionStart hook
 
 A pin from a tool call waits for the model to call hardline. A session that
 never does - a resumed tab whose model has no reason to - is never armed, and
-its names come back only once mail has it told ("A name whose server has
+its lanes come back only once mail has it told ("A name whose server has
 gone"). Every Reloaded relaunch of an embedded
 (`--no-daemon`) Codex tab starts such a server. A Codex `SessionStart` hook
 closes the gap:
@@ -133,14 +139,14 @@ thread: spawned subagents get `SubagentStart`, other subagents no start hook
 user's hook configuration, trusted as the rest of it is.
 
 **What it pins.** Exactly what a first top-level call pins (`CodexWake._pin`).
-A hook naming another thread on a connection already pinned stops the wake,
-as a second top-level call does. `channel.tap`'s `observe` leaves the hook's
-call to the tool, so it does not mark the server unpinned. The tool returns
-nothing, so nothing is added to the conversation.
+A hook naming another thread than the one this server serves changes nothing,
+nor does a call from any client but Codex, which is not read. `observe` leaves
+the hook's call to the tool, so it does not mark the server unpinned. The tool
+returns nothing, so nothing is added to the conversation.
 
 **What it does not do.** A resumed session that is never prompted has no first
-turn, so the hook does not run. Mail to one of its claimed names starts that
-turn ("A name whose server has gone", below). The hook's design record is in
+turn, so the hook does not run. Mail to its address, or to a name it claimed,
+starts that turn ("A name whose server has gone", below). The hook's design record is in
 `research/codex-session-start/`.
 
 ### The notice: constant text and a nonce
@@ -231,14 +237,6 @@ Every 2 s, `CodexWake` follows these steps:
      past settlement, which settles nothing and is never rescheduled.
    - **A broken setup** therefore keeps trying at the growing interval, and
      the session's delivery state reads `unreceipted` meanwhile.
-   - **A stopped wake** (a second top-level thread) sends nothing again. Its
-     facts then stop reading `receipted`: the last push counts as unanswered,
-     so the state ages from `awaiting_receipt` into `unreceipted`, dated from
-     that push whether its receipt came before or after the stop. A receipt
-     that lands later is still accepted (it proves that notice was seen) but
-     does not restore `receipted`, nor does cancelling an unsent reservation:
-     for a stopped wake the state reports that nothing will announce again,
-     not only whether the last notice was read.
 
    The case that motivated this (2026-10-16): a steer was refused, then
    `codex queue` failed and inserted nothing. The notice stayed outstanding, so
@@ -410,10 +408,18 @@ proves and grants nothing: the turn it starts pins the new server, the names com
 back as after any first call, and that server announces from then on. Its receipt
 is one no server issued, so `inbox` answers `unknown`.
 
-**What claiming a name allows.** In a Codex session, claiming a name lets mail
-to it start a turn in that thread, also after the server that claimed it has
-gone, until `release_session`. A release cannot recall a notice already queued,
-or being queued.
+**The thread's own address counts as one of its names here,** so a session that
+never claimed one is told too. `thread_addresses` records the last server a
+top-level thread's address was granted to, in the grant itself
+(`sessions.register`). It is a table of its own because an older revision would
+restore and dismiss a row in `thread_names` as a role. A subagent's address is
+not recorded: nothing wakes a subagent.
+
+**What this allows.** Mail to a Codex session's address, or to a name claimed in
+it, can start a turn in that thread, also after its server has gone. A name stops
+at `release_session`, which cannot recall a notice already queued, or being
+queued. The address has no such end; only a session started with
+`HARDLINE_AGENT_LABEL` is never given one.
 This was first rejected as a default, because any sender can then start a turn
 on whatever host next serves the thread. It is the default since 2027-01-01,
 after a resumed session missed its mail: a live session's wake already let a
@@ -487,8 +493,8 @@ sessions too.
   the inbox shows what the session still holds. Harmless.
 - **Hardline restart** (MCP reconnect): the in-memory outstanding notice is
   forgotten, so at most one extra notice per restart.
-- **Disconnect or session end:** no process, no waking, but for the names the
-  thread claimed ("A name whose server has gone"). Liveness is derived.
+- **Disconnect or session end:** no process, no waking, but for the
+  thread's address and the names it claimed ("A name whose server has gone"). Liveness is derived.
 - **The receipt never arrives.** Waking stays paused and delivery reads
   `unreceipted`; the session still sees all mail at its next inbox call.
   - A failed or unconfirmed attempt is sent again, the same notice, at a
@@ -508,25 +514,23 @@ sessions too.
 ## Tests (each guard gets a mutation case)
 
 - **Address:**
-  - pinned from `_meta.threadId` with `thread_source == "user"`, or with no
-    source, no parent and the thread's own session (Desktop, a fork);
+  - pinned from a user thread, a sourceless Desktop root, or an independent
+    agent-created root with consistent thread and session IDs;
   - ignored from a subagent, a child's session, a parent, an empty source, a
     missing source without a session, a non-UUID, or a non-Codex client;
-  - a second UUID is a conflict that stops waking;
+  - any second UUID's call is refused, and the first is still woken;
   - nothing is queued before the pin.
 - **Notice:**
   - exactly the constant text plus nonce;
   - no lane, id, sender or body bytes, even with hostile lane labels and bodies.
 - **Gate:**
-  - one outstanding notice, decided once under the reserving lock (a conflict
-    found mid-scan stops the reservation);
-  - released only by its receipt, sent over the wire through the tap;
+  - one outstanding notice, decided once under the reserving lock;
+  - released only by its receipt, sent over the wire;
   - not released by queue-triggered calls, by time, or by the mail being read;
   - a failed or timed-out attempt stays outstanding and is sent again, same
     notice and nonce, after a doubling wait; a completed send never is;
-    `NotSent` on a resend keeps it unsettled; a stopped wake sends nothing.
-- **Isolation:** `observe()` writes nothing on the event loop; a failed fact
-  write is retried.
+    `NotSent` on a resend keeps it unsettled.
+- **Isolation:** a failed fact write is retried.
 - **New mail only:**
   - deferred mail is not re-announced;
   - mail on a lane claimed later is announced even with lower ids;

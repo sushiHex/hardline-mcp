@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    if _thread_lanes:\n        return _thread_lanes[-1]\n",
+  "after": "",
+  "tests": [
+    "tests/test_codex_binding.py::test_parallel_first_calls_inbox_and_results[desktop]"
+  ]
+}

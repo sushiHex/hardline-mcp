@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "(self.thread, thread, _uuid(turn.get(\"thread_id\")))",
+  "after": "(self.thread, thread)",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_call_naming_two_threads_is_refused_and_teaches_nothing",
+    "tests/test_codex_queue.py::test_a_thread_id_that_disagrees_with_its_turn_metadata_is_ignored"
+  ]
+}

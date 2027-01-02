@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if agent == \"codex\" and bindings.another_threads(f\"codex:{label}\", own):\n",
+  "after": "    if own and agent == \"codex\" and bindings.another_threads(f\"codex:{label}\", own):\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_threads_id_is_a_name_to_that_thread_alone"
+  ]
+}

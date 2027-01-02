@@ -84,8 +84,10 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
     inbox (the pipe and token in hardline's environment, proven the host's by
     `~/.claude/sessions/<pid>.json`). It replaces channel push whenever the
     inbox is proven; push is the fallback. See `docs/claude-inbox-wake.md`.
-  - `codex_queue.py` pins the Codex thread from `tools/call` `_meta` (through
-    the tap's `on_call` hook), steers a notice into the turn that last called
+  - `codex_queue.py` learns the one Codex thread its server serves from
+    `tools/call` `_meta` (`server._HardlineMCP.call_tool`, before the tool runs),
+    which is also the session's address, `codex:<thread id>`. It pins a
+    top-level one, steers a notice into the turn that last called
     hardline (`codex_steer.py`: `turn/steer` on the local daemon, over
     `codex app-server proxy`), and queues with `codex queue` when the daemon
     refuses. See `docs/codex-queue-wake.md`.
@@ -101,7 +103,8 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
   the parent-derived lane while the thread has names the server does not hold.
   See "A Codex thread's names" in `docs/session-continuity.md`. When such a
   name's server is dead and mail waits, any server queues the notice to the thread
-  (`sessions.reserve_notice`, `server._tell_unserved_threads`, `thread_notices`).
+  (`sessions.reserve_notice`, `server._tell_unserved_threads`, `thread_notices`);
+  so too for the thread's own address (`thread_addresses`).
 - `report.py` audits a store read-only (`mode=ro`, one snapshot, never
   `mailbox._connect`): which revisions the registered servers run (recorded
   in `process_revisions`, keyed by process identity), whether the legacy

@@ -336,6 +336,8 @@ def survey(
                 row.update(outcome="held", reason=None)
             elif not mine and (state := probe(row["pid"], row["process_key"])) != DEAD:
                 row.update(outcome="blocked", reason=f"writer {state} (pid {row['pid']})")
+            elif bindings.another_threads(lane, thread):
+                row.update(outcome="blocked", reason="it is another Codex thread's own address")
             elif refusal := _refusal(conn, lane, pid, probe):
                 # Held here is memory, not a grant: a held lane can be
                 # contested in the registry, and adopting it would exempt
@@ -370,7 +372,6 @@ def restore(
     agent: str,
     free: int,
     plan: Callable[[list[str], list[tuple[str, int]]], Iterable[str]],
-    attribution: Callable[[str], Optional[str]],
     host_pid: Optional[int] = None,
     host_key: Optional[str] = None,
     now_fn: Callable[[], datetime] = _default_now,
@@ -379,8 +380,6 @@ def restore(
     """The write phase: claim ``candidates`` back for this process, in one
     transaction with a savepoint per candidate.
 
-    ``attribution(thread)`` is asked once, before any write: anything but
-    ``thread`` (the wake stopped) rolls back and returns ``{"stopped": True}``.
     Each candidate is validated before any write for it - the binding row
     unchanged, a foreign writer still DEAD, the ownership rule still granting
     (``_refusal``) - and a refused one is rolled back to its savepoint alone,
@@ -398,9 +397,6 @@ def restore(
     with closing(_connect(db_path)) as conn:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            if attribution(thread) != thread:
-                conn.rollback()
-                return {"stopped": True, "accepted": [], "new": [], "outcomes": {}}
             for c in candidates:
                 lane = c["lane"]
                 if c["new"] and free <= 0:
@@ -435,12 +431,12 @@ def restore(
                     free -= 1
             if not accepted:
                 conn.rollback()
-                return {"stopped": False, "accepted": [], "new": [], "outcomes": outcomes}
+                return {"accepted": [], "new": [], "outcomes": outcomes}
             order = bindings.own_order(conn, thread=thread, pid=pid, key=key)
             final = list(plan(new, order))
             rerank(conn, pid=pid, key=key, order=final)
             bindings.renumber(conn, thread=thread, pid=pid, key=key, order=final)
-    return {"stopped": False, "accepted": accepted, "new": new, "outcomes": outcomes}
+    return {"accepted": accepted, "new": new, "outcomes": outcomes}
 
 
 def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[tuple]:
@@ -466,10 +462,21 @@ def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[t
 
 _NOTICE_REST = timedelta(hours=1)  # between two attempts at one thread
 
+# Every lane of a Codex thread, with the last server granted it there: the names
+# it claimed, and its own address. A thread can have claimed that as a name too: it
+# counts only while no server has recorded the address, as an older one never does.
+_THREAD_LANES = (
+    "(SELECT lane, thread, pid, process_key FROM thread_names WHERE lane != 'codex:' || thread"
+    " OR thread NOT IN (SELECT thread FROM thread_addresses)"
+    " UNION ALL SELECT 'codex:' || thread, thread, pid, process_key FROM thread_addresses)"
+)
+
 
 def _unserved(conn, binding: sqlite3.Row, probe: Callable[..., str]) -> bool:
-    """No server will announce mail at this bound name: the one that held it is
+    """No server will announce mail at this thread's lane: the one that held it is
     DEAD, and no process may be holding it now, this one included."""
+    if bindings.another_threads(binding["lane"], binding["thread"]):
+        return False  # this thread's next server would not get it back (``survey``)
     return probe(binding["pid"], binding["process_key"]) == DEAD and not _refusal(
         conn, binding["lane"], None, probe
     )
@@ -482,7 +489,7 @@ def _due_thread(conn, now: datetime, probe: Callable[..., str]) -> Optional[str]
     a clock set back since. Tried longest ago goes first, so a thread that keeps
     failing starves no other."""
     rows = conn.execute(
-        "SELECT n.lane, n.thread, n.pid, n.process_key FROM thread_names n"
+        f"SELECT n.lane, n.thread, n.pid, n.process_key FROM {_THREAD_LANES} n"
         " LEFT JOIN thread_notices t ON t.thread = n.thread AND t.lane = n.lane"
         " WHERE (SELECT MAX(id) FROM messages WHERE recipient = n.lane AND acked_at IS NULL)"
         " > COALESCE(t.told_id, 0)"
@@ -519,9 +526,10 @@ def reserve_notice(
             if thread is None:
                 return None
             bound = conn.execute(
-                "SELECT lane, pid, process_key FROM thread_names WHERE thread = ?", (thread,)
+                f"SELECT lane, pid, process_key, thread FROM {_THREAD_LANES} WHERE thread = ?",
+                (thread,),
             ).fetchall()
-            names = [tuple(r) for r in bound if _unserved(conn, r, probe)]
+            names = [tuple(r)[:3] for r in bound if _unserved(conn, r, probe)]
             # Two statements, not INSERT OR REPLACE: what it was told stays.
             conn.executemany(
                 "INSERT OR IGNORE INTO thread_notices (thread, lane, tried_at) VALUES (?, ?, '')",
@@ -671,6 +679,7 @@ def _acquire(
     host_key,
     ranked: bool = False,
     binding=None,
+    pinned: Optional[str] = None,
 ) -> dict:
     pid, key = _identity(pid)
     requested = tuple(dict.fromkeys(lanes))
@@ -726,6 +735,12 @@ def _acquire(
                 accepted.append(lane)
             if ranked:  # a refused lane too: it keeps its place, if it has a row
                 rerank(conn, pid=pid, key=key, order=requested)
+            if pinned and key is not None and f"codex:{pinned}" in accepted:
+                conn.execute(  # nothing is written when it is so already
+                    "INSERT OR REPLACE INTO thread_addresses (thread, pid, process_key) SELECT ?, ?, ?"
+                    " EXCEPT SELECT thread, pid, process_key FROM thread_addresses WHERE thread = ?",
+                    (pinned, pid, key, pinned),
+                )
             bound = False
             if binding is not None and primary in accepted:
                 if binding == "unbind" or key is None:
@@ -763,6 +778,7 @@ def register(
     db_path: Optional[Path] = None,
     now_fn: Callable[[], datetime] = _default_now,
     ranked: bool = False,
+    pinned: Optional[str] = None,
 ) -> dict:
     """Acquire or refresh each requested lane; report contested ones separately.
 
@@ -770,6 +786,8 @@ def register(
     Refreshes are additive: a stale announcement cannot remove a newer claim.
     ``ranked``: the lanes are everything this process holds, oldest first, and
     the registry's order of its names is rewritten to match.
+    ``pinned``: the top-level Codex thread this process serves. Granted that
+    thread's address, it is recorded as the last server to be (``_THREAD_LANES``).
     """
     requested = list(lanes or ()) + ([lane] if lane else [])
     return _acquire(
@@ -785,6 +803,7 @@ def register(
         host_key=host_key,
         atomic=False,
         ranked=ranked,
+        pinned=pinned,
     )
 
 

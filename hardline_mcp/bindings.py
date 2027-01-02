@@ -19,11 +19,23 @@ their own. Every lane is a qualified recipient (``codex:name``), never a label.
 
 from __future__ import annotations
 
+import uuid
 from contextlib import closing
 from pathlib import Path
 from typing import Iterable, Optional
 
 from .mailbox import _connect
+
+
+def another_threads(lane: str, thread: Optional[str]) -> bool:
+    """Whether ``lane`` is named as Codex writes a thread's id, and not ``thread``'s
+    (None: not known yet): that thread's own address, so no name for ``thread`` to
+    claim or get back. An older revision may have bound it."""
+    label = lane.partition(":")[2]
+    try:
+        return label != thread and str(uuid.UUID(label)) == label
+    except ValueError:
+        return False
 
 
 def bind(conn, *, lane: str, thread: str, pid: int, key: str, stamp: str) -> None:

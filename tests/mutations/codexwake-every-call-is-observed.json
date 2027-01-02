@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "            refused = _codex_wake[0].observe({\"name\": name, \"_meta\": _request_meta(ctx)})\n",
+  "after": "            refused = None if _codex_wake[0].pinned() else _codex_wake[0].observe(\n                {\"name\": name, \"_meta\": _request_meta(ctx)}\n            )\n",
+  "tests": [
+    "tests/test_codex_queue.py::test_a_busy_session_is_steered_into_its_turn_not_queued",
+    "tests/test_codex_binding.py::test_a_second_thread_is_refused_and_the_first_keeps_its_mail"
+  ]
+}

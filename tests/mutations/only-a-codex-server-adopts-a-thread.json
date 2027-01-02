@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if adapters.fixed_label() or adapters.self_agent() not in (None, \"codex\"):\n",
+  "after": "    if adapters.fixed_label():\n",
+  "tests": [
+    "tests/test_thread_names.py::test_a_server_of_another_agent_adopts_no_thread"
+  ]
+}

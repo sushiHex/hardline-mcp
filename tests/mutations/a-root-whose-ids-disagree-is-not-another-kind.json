@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "source not in (\"\", \"user\", \"agent_created_thread\"):\n",
+  "after": "source:\n",
+  "tests": [
+    "tests/test_subagent_lanes.py::test_a_root_whose_ids_disagree_is_not_marked_as_another_kind"
+  ]
+}

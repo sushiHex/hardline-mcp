@@ -16,9 +16,9 @@ criteria and recorded when to revisit; see "Stable instance addresses" under
 same section of `docs/architecture.md`). Reopen when a report shows an unread
 job notice on an unheld parent-derived `codex:` lane whose job owner died in a
 relaunch, or one thread loaded in two live servers at once. **The first has
-happened** (read 2026-12-23), so the design is open again; the evidence is in
-that section. First-call registration of parent-derived lanes (#109) was
-reviewed and not built:
+happened** (read 2026-12-23; the evidence is in that section), and a Codex
+session's address is now its thread id (#145). First-call registration of
+parent-derived lanes (#109) was reviewed and not built:
 `docs/first-call-registration.md`.
 
 The triggers, as read at each review:
@@ -44,11 +44,8 @@ The triggers, as read at each review:
   the wake. Read the totals against `codex_lane_servers_without_row`, whose
   notices are in none: on 2026-10-15 it listed every live Codex-lane server, so
   the totals covered nothing yet.
-- *A Codex thread as the address.* The strongest candidate yet for a stable
-  instance address: per thread, it survives reconnect and resume, and the client
-  supplies it. A first design was reviewed and not built; its findings
-  (UUIDv7 prefixes collide, subagent results, the identity hook's contract) are
-  on #90. A subagent's server holds a lane that attracts mail it never
+- *A Codex thread as the address.* Built (#145). Look for mail stranded at a
+  thread's address. A subagent's server holds a lane that attracts mail it never
   announces (#109). One that has called hardline is marked `not_top_level`
   and listed under `stalled_wakes.not_top_level`. One that never calls is
   still indistinguishable from a session not yet called (`unwatched`).

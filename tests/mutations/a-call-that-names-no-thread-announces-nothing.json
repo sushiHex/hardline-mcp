@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "            if _thread_to_adopt() or _codex_wake[0].thread and not adapters.self_agent():\n",
+  "after": "            if _thread_to_adopt() or not adapters.self_agent():\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_refused_hook_and_a_call_that_names_no_thread_announce_nothing"
+  ]
+}

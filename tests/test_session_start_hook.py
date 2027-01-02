@@ -46,6 +46,8 @@ def test_the_hook_s_call_names_its_own_thread_from_every_source(source):
         (meta(), THREAD, "startup", "a call from a turn"),
         ({**hook_meta(), "callId": "call_1"}, THREAD, "startup", "a model's call"),
         (hook_meta(), OTHER, "startup", "not the one calling"),
+        ({**hook_meta(), "sessionId": OTHER}, THREAD, "startup", "conflicting"),
+        ({**hook_meta(), "parentThreadId": OTHER}, THREAD, "resume", "conflicting"),
         (hook_meta(), THREAD, "subagent", "not a SessionStart source"),
         (hook_meta(), THREAD, "", "not a SessionStart source"),
         ({"threadId": "not-a-uuid"}, THREAD, "startup", "no threadId"),
@@ -70,16 +72,19 @@ def test_the_hook_pins_as_a_first_top_level_call_does():
     assert w.pin_from_hook(THREAD) == "already"
 
 
-def test_a_second_thread_from_the_hook_stops_the_wake():
-    """A fork or a clear in the same connection: never migrate."""
+@pytest.mark.parametrize("source, pin", [("user", "already"), ("subagent", "pinned")])
+def test_a_second_thread_from_the_hook_is_not_served(source, pin):
+    """A fork or a clear in the same connection, whoever called first: never migrate."""
     w = codex_queue.CodexWake(queue=Queue())
-    w.observe({"_meta": meta()})
+    assert w.observe({"_meta": meta(source=source)}) is None
+    before = w.pinned()
     assert w.pin_from_hook(OTHER) == "conflict"
-    assert w.stopped and w.pinned() == THREAD
-    assert w.pin_from_hook(THREAD) == "stopped"
+    assert w.pinned() == before and w.thread == THREAD
+    assert w.pin_from_hook(THREAD) == pin
+    assert w.pinned() == THREAD
 
 
-def test_the_tap_leaves_the_hook_s_call_to_the_tool():
+def test_the_wake_leaves_the_hook_s_call_to_the_tool():
     """observe() must not mark the server unpinned for the hook's call: the
     tool decides, and a route row reading 'unpinned' would be wrong."""
     w = codex_queue.CodexWake(queue=Queue())

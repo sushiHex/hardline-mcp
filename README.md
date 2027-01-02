@@ -121,9 +121,13 @@ lists registered destinations. Check each session's `liveness` and any
   address; do not invent a session identifier.
 - `codex` is a shared mailbox. Any reader can consume its messages; it does not
   deliver a separate copy to every Codex session.
-- Recognized hosts register automatically. Use `register_session` for a memorable
-  role or when identity cannot be inferred. A live or unverifiable holder blocks
-  takeover; changing your name retains your earlier lanes until released.
+- A Codex session's address is `codex:<its thread id>`, from its first hardline
+  call on. A reconnect or resume keeps it, a fork or a subagent gets its own. See
+  [session continuity](docs/session-continuity.md#a-codex-sessions-address-is-its-thread).
+- Other recognized hosts register automatically. Use `register_session` for a
+  memorable role or when identity cannot be inferred. A live or unverifiable
+  holder blocks takeover; changing your name retains your earlier lanes until
+  released.
 - After a relaunch or `/mcp` reconnect, a Claude Code conversation gets its own
   lane back by itself, once the old server has exited. Names it claimed are not
   taken back for it: `list_agents().you.previously_held` lists them with their
@@ -193,9 +197,9 @@ A running session is woken when its lanes get mail; the agent then calls
   last resort.
 - **Codex:** woken through `codex queue` once its top-level thread has made a
   Hardline call, or from its first turn with a `SessionStart` hook. A busy
-  turn that called Hardline gets the notice steered into it instead. Mail to a
-  name the thread claimed can start a turn there even after its Hardline server
-  has gone, until `release_session`.
+  turn that called Hardline gets the notice steered into it instead. Mail to
+  the thread's address, or to a name it claimed, can start a turn there even after
+  its Hardline server has gone; for a name, until `release_session`.
 
 `list_agents().you` reports the `transport` in use and whether wakes are being
 receipted (`delivery`). Allowlist `inbox` and `ack` so a woken turn does not

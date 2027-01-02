@@ -35,11 +35,19 @@ def wake(store):
     return w
 
 
+@pytest.fixture
+def elsewhere(wake, store, live):
+    """Another live server of this thread holds its address, so this one still
+    answers to its launcher's lane."""
+    sessions.register(agent="codex", lane=f"codex:{THREAD}", pid=live[0], db_path=store)
+
+
 def ctx_of(data):
-    """A tool Context whose request's ``_meta`` is ``data``."""
-    return SimpleNamespace(
-        request_context=SimpleNamespace(meta=SimpleNamespace(model_dump=lambda **_: data))
-    )
+    """A tool Context of Codex's request whose ``_meta`` is ``data``."""
+    client = SimpleNamespace(clientInfo=SimpleNamespace(name=codex_queue.CLIENT))
+    return SimpleNamespace(request_context=SimpleNamespace(
+        meta=SimpleNamespace(model_dump=lambda **_: data), session=SimpleNamespace(client_params=client)
+    ))
 
 
 def ctx(thread=THREAD, source="user"):
@@ -101,6 +109,12 @@ def test_an_automatic_grant_leaves_a_binding_alone(wake, store, monkeypatch):
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "pinned")
     server._announce_self("codex")
     assert rows(store).get("codex:pinned") == (OTHER, 3, GONE, "gone")
+
+
+def test_a_server_of_another_agent_adopts_no_thread(wake, store, monkeypatch):
+    monkeypatch.setenv("HARDLINE_AGENT", "claude")
+    server._announce_self()
+    assert THREAD not in adapters.held_lanes()
 
 
 def test_bindings_survive_their_process_leaving_the_registry(store):
@@ -238,7 +252,7 @@ def _candidate(lane, seq, pid=GONE, key="gone"):
 def _restore(candidates, store, free=8):
     return sessions.restore(
         THREAD, candidates, agent="codex", free=free,
-        plan=lambda new, order: list(new), attribution=lambda t: t, db_path=store,
+        plan=lambda new, order: list(new), db_path=store,
     )
 
 
@@ -256,28 +270,21 @@ def test_the_write_phase_rechecks_the_ownership_rule(store, live):
     assert got["accepted"] == [] and got["outcomes"]["codex:a"][0] == "blocked"
 
 
-def test_a_stopped_wake_restores_nothing(wake, store):
+def test_a_second_threads_call_does_not_stop_restoration(wake, store):
     bind(store, "codex:a", 1)
-    wake.observe({"_meta": meta(thread=OTHER)})  # a second top-level thread
+    assert wake.observe({"_meta": meta(thread=OTHER)}), "another top-level thread was let in"
     server._restore_pending()
-    assert adapters.claimed_lanes() == ()
-    assert server._restoration["policy"].startswith("stopped")
+    assert adapters.claimed_lanes() == ("a",)
 
 
-def test_a_stop_between_survey_and_write_commits_nothing(wake, store, monkeypatch):
-    bind(store, "codex:a", 1)
-    survey = sessions.survey
-
-    def then_stop(*a, **k):
-        found = survey(*a, **k)
-        wake.stopped = True
-        return found
-
-    monkeypatch.setattr(sessions, "survey", then_stop)
+def test_another_threads_address_bound_as_a_name_is_not_restored(wake, store):
+    """An older revision lets this thread claim it. Its own id is a name like any."""
+    for seq, lane in enumerate(("codex:a", f"codex:{OTHER}", f"codex:{THREAD}"), 1):
+        bind(store, lane, seq)
     server._restore_pending()
-    assert adapters.claimed_lanes() == ()
-    assert rows(store)["codex:a"][2:] == (GONE, "gone")
-    assert not sessions.holders("codex:a", db_path=store)
+    assert adapters.claimed_lanes() == ("a", THREAD)
+    assert server._restoration["outcomes"][f"codex:{OTHER}"][0] == "blocked"
+    assert not sessions.holders(f"codex:{OTHER}", db_path=store)
 
 
 def test_a_changed_candidate_is_skipped_and_the_next_one_restored(wake, store, monkeypatch):
@@ -384,7 +391,7 @@ def test_a_candidate_refused_after_its_writes_is_rolled_back_alone(wake, store):
 
 
 def test_a_dispatch_racing_a_claim_never_goes_to_the_lane_the_claim_replaces(
-    wake, store, monkeypatch
+    elsewhere, store, monkeypatch
 ):
     """The claim is durable but not yet published when the dispatch chooses
     its recipient: the dispatch is refused, not sent to the lane being left."""
@@ -638,7 +645,7 @@ def test_the_first_poll_after_the_pin_restores(store):
 
 
 @pytest.mark.anyio
-async def test_restoration_runs_on_no_tool_path(wake, store, live, monkeypatch):
+async def test_restoration_runs_on_no_tool_path(elsewhere, store, live, monkeypatch):
     """Tools read what restoration published; only the wake's poll restores."""
     sessions.register(agent="codex", lane="codex:a", pid=live[0], db_path=store)
     bind(store, "codex:a", 1, pid=live[0], key=live[1])
@@ -680,7 +687,7 @@ def test_a_thread_without_names_dispatches_with_a_note(wake, store):
 
 
 @pytest.mark.anyio
-async def test_a_held_claim_dispatches_despite_an_unheld_name(wake, store, live):
+async def test_a_held_claim_dispatches_despite_an_unheld_name(elsewhere, store, live):
     bind(store, "codex:a", 1, pid=live[0], key=live[1])
     assert (await server.register_session(label="mine", ctx=ctx()))["ok"]
     got = _admit()
@@ -864,21 +871,17 @@ def test_a_thread_without_a_source_is_top_level_only_as_its_own_root(data, expec
     assert codex_queue.thread_of(data) == expected
 
 
-def test_a_desktop_thread_pins_and_a_second_one_stops_the_wake():
+def test_a_server_serves_the_first_thread_a_call_names():
+    """Whatever its kind. Only whether it is woken can change, from no to yes."""
     w = codex_queue.CodexWake(queue=lambda thread, text: {"ok": True})
-    w.observe({"_meta": desktop(session=OTHER)})  # a child calls first
-    w.observe({"_meta": desktop(parent_thread_id=OTHER)})
-    assert w.pinned() is None
-    w.observe({"_meta": desktop(turn_id=TURN)})
-    assert w.pinned() == THREAD and w.attribution(THREAD) == THREAD
-    assert w.turn == TURN  # the turn a notice is steered into
-    w.observe({"_meta": desktop(thread=OTHER, session=THREAD)})  # its child
-    w.observe({"_meta": desktop(thread=OTHER, parent_thread_id=THREAD)})
-    assert w.stopped is False
-    w.observe({"_meta": desktop(thread=OTHER)})
-    assert w.stopped is True and w.attribution(THREAD) is None
-
-
-def test_a_subagent_call_does_not_stop_the_wake(wake):
-    wake.observe({"_meta": meta(thread=OTHER, source="subagent")})
-    assert wake.stopped is False and wake.attribution(THREAD) == THREAD
+    assert w.observe({"_meta": desktop(session=OTHER)}) is None  # a child's call
+    assert w.observe({"_meta": desktop(parent_thread_id=OTHER)}) is None
+    assert w.pinned() is None and w.thread == THREAD, "it has an address, and no wake"
+    for named, pinned in ((desktop(OTHER), None), (desktop(turn_id=TURN), THREAD),
+                          (desktop(OTHER), THREAD), (desktop(OTHER, session=THREAD), THREAD),
+                          (desktop(OTHER, parent_thread_id=THREAD), THREAD)):
+        refused = w.observe({"_meta": named})
+        assert bool(refused) == (named["threadId"] == OTHER), named
+        assert not refused or THREAD in refused and OTHER in refused
+        assert (w.thread, w.pinned()) == (THREAD, pinned)
+    assert w.turn == TURN, "the turn a notice is steered into"

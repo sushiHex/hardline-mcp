@@ -46,7 +46,7 @@ def _resolve_db(db_path: Optional[Path]) -> Path:
 # Bumped when a table is added or a column's meaning changes. Recorded in
 # `meta` so a running server can report what store it is talking to rather
 # than leaving "is this the new schema?" to be inferred from behaviour.
-SCHEMA_VERSION = 10  # 10: thread_notices
+SCHEMA_VERSION = 11  # 11: thread_addresses
 
 _SCHEMA = """
 -- Facts a serving process records about its own channel pushes; readers derive
@@ -129,6 +129,15 @@ CREATE TABLE IF NOT EXISTS thread_names (
     bound_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS thread_names_by_thread ON thread_names (thread, seq);
+
+-- The last server granted each top-level Codex thread's own address, which is
+-- told of like a claimed name once that server has gone. Not in thread_names,
+-- where an older revision would restore and dismiss it as a role.
+CREATE TABLE IF NOT EXISTS thread_addresses (
+    thread      TEXT PRIMARY KEY,
+    pid         INTEGER NOT NULL,
+    process_key TEXT NOT NULL
+);
 
 -- What a Codex thread was told of mail no server will announce
 -- (sessions.reserve_notice; docs/codex-queue-wake.md, "A name whose server has

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        return await super().call_tool(name, arguments)\n",
+  "after": "        return await super().call_tool(name, arguments) if name != codex_queue.HOOK_TOOL else []\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_another_clients_session_start_and_metadata_change_nothing"
+  ]
+}

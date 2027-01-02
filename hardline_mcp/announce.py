@@ -63,7 +63,6 @@ class Announcer:
         self.clock = clock
         self.poll_s = poll_s
         self.monotonic = monotonic  # retry deadlines; the clock is for recorded facts
-        self.stopped = False  # set once, never cleared: no further notices
         self.resting = False  # no new notice while a replacement is on offer (``rest``)
         self.outstanding: Optional[tuple[str, datetime]] = None  # (nonce, sent at)
         self._retry_at: Optional[float] = None  # when the outstanding notice is sent again
@@ -120,8 +119,7 @@ class Announcer:
             if self.outstanding is None or self.outstanding[0] != nonce:
                 return False
             self.facts["last_receipted_push_at"] = self.outstanding[1]
-            if not self.stopped:  # a stopped wake never reads as receipted again
-                self.facts["oldest_unreceipted_at"] = None
+            self.facts["oldest_unreceipted_at"] = None
             self.outstanding = None
             self._retry_at, self._failures = None, 0  # settled, by any copy that landed
             self._dirty = True
@@ -219,8 +217,7 @@ class Announcer:
             # Before the scan: an outstanding notice's own mail is announced,
             # so the scan finds nothing new and would return before this.
             if (
-                not self.stopped
-                and self.outstanding is not None
+                self.outstanding is not None
                 and self._retry_at is not None
                 and self.monotonic() >= self._retry_at
             ):
@@ -251,8 +248,8 @@ class Announcer:
         ids = {r["id"] for r in new}
         with self._lock:
             # Decided here, under the lock that reserves, and nowhere else: a
-            # stop may have been decided while the store was being read.
-            if self.stopped or self.resting or self.outstanding is not None:
+            # rest may have begun while the store was being read.
+            if self.resting or self.outstanding is not None:
                 return None
             self.announced |= ids
             self._previous_pointed = dict(self.pointed)
@@ -276,9 +273,7 @@ class Announcer:
             self.announced -= ids
             self.pointed = self._previous_pointed
             self.facts["last_push_at"] = self._previous_push
-            # A stopped wake keeps its unanswered mark, dated from the push
-            # restored above (as the stop itself dates it).
-            self.facts["oldest_unreceipted_at"] = self._previous_push if self.stopped else None
+            self.facts["oldest_unreceipted_at"] = None
             self._dirty = True
         self._flush()
 
@@ -325,7 +320,7 @@ class Announcer:
                 held = set(sessions.granted(adapters.owned_recipients()))
                 pending = bool(pending_recipients & held)
                 with self._lock:
-                    cancel = self.stopped or not (pending or hinted)
+                    cancel = not (pending or hinted)
                     if not cancel and self.outstanding is not None and self.outstanding[0] == nonce:
                         batched = {r["id"] for r in rows if r["recipient"] in held} - self.announced
                         self.announced |= batched

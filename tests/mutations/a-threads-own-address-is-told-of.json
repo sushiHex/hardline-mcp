@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "    \" UNION ALL SELECT 'codex:' || thread, thread, pid, process_key FROM thread_addresses)\"\n",
+  "after": "    \")\"\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_threads_own_address_is_told_of_as_a_name_is",
+    "tests/test_codex_binding.py::test_mail_at_an_ended_sessions_address_is_told_to_its_thread"
+  ]
+}

@@ -19,7 +19,7 @@ from hardline_mcp import adapters, channel, codex_queue, jobs, mailbox, server, 
 from hardline_mcp.procid import ALIVE, DEAD, UNKNOWN
 from test_channel import LANE, is_push, serving
 from test_claude_inbox import nonce_of
-from test_codex_queue import OTHER, THREAD, Queue
+from test_codex_queue import OTHER, THREAD, Queue, meta
 from test_mailbox import Clock
 from test_thread_names import GONE, bind
 
@@ -128,6 +128,86 @@ def test_a_sibling_neither_silences_a_due_name_nor_is_told_for_a_live_server(sto
     assert tell(store, clock) is None, "one attempt an hour, whichever name is due"
     clock.tick(1)
     assert tell(store, clock) == THREAD, "a, told already, silenced b"
+
+
+def test_a_threads_own_address_is_told_of_as_a_name_is(db, clock, state):
+    lane = f"codex:{THREAD}"
+    mail(db, lane)
+    sessions.register(agent="codex", lane=lane, pinned=THREAD, db_path=db)
+    assert tell(db, clock) is None, "its server is there to announce it"
+    state[os.getpid()] = DEAD
+    assert tell(db, clock) == THREAD
+    mail(db, lane)
+    clock.tick(2 * HOUR)
+    assert tell(db, clock) is None, "one notice per dead server"
+
+
+def test_an_address_is_recorded_by_the_server_it_was_granted_to(db, state):
+    def granted_to_this():
+        sessions.register(agent="codex", lane=f"codex:{THREAD}", pinned=THREAD, db_path=db)
+        return sql(db, "SELECT thread, pid FROM thread_addresses") == [(THREAD, os.getpid())]
+
+    state[ELSE] = ALIVE
+    sessions.register(agent="codex", lane=f"codex:{THREAD}", pid=ELSE, db_path=db)
+    assert not granted_to_this() and sql(db, "SELECT * FROM thread_addresses") == []
+    state[ELSE] = DEAD
+    assert granted_to_this()
+    sql(db, "UPDATE thread_addresses SET pid = ?", ELSE)  # an earlier server's
+    assert granted_to_this()
+
+
+def test_a_heartbeat_does_not_write_a_right_record_again(db):
+    written = []
+    for _ in range(2):
+        sessions.register(agent="codex", lane=f"codex:{THREAD}", pinned=THREAD, db_path=db)
+        written += sql(db, "SELECT rowid FROM thread_addresses")  # a row written again has a new one
+    assert written[0] == written[1]
+
+
+def test_its_own_id_claimed_as_a_name_is_told_of_with_no_address_recorded(db, clock):
+    """An older revision's server records none; one that died in the claim did not yet."""
+    mail(db, f"codex:{THREAD}")
+    bind(db, f"codex:{THREAD}", 1, pid=FIRST)
+    assert tell(db, clock) == THREAD
+
+
+def test_a_thread_that_claimed_its_own_id_has_one_row_for_it(db, clock):
+    """Two rows could name two servers, and each would be told of."""
+    lane = f"codex:{THREAD}"
+    mail(db, lane)
+    sql(db, "INSERT INTO thread_addresses (thread, pid, process_key) VALUES (?, ?, 'gone')", THREAD, FIRST)
+    bind(db, lane, 1, pid=SECOND)
+    assert sessions.reserve_notice(now_fn=clock, db_path=db)["names"] == [(lane, FIRST, "gone")]
+
+
+def test_a_process_without_an_identity_still_registers(own_store, monkeypatch):
+    monkeypatch.setenv("HARDLINE_AGENT", "codex")
+    monkeypatch.setattr(sessions, "current_identity", lambda: (os.getpid(), None))
+    wake = codex_queue.CodexWake(queue=Queue())
+    wake.observe({"_meta": meta()})
+    server._codex_wake[:] = [wake]
+    assert server._announce_self() == f"codex:{THREAD}", server._registration_failure
+    assert sql(own_store, "SELECT * FROM thread_addresses") == []
+
+
+def test_only_a_top_level_threads_server_is_recorded(own_store, monkeypatch):
+    """Known first and pinned later, it is recorded by the next registration."""
+    monkeypatch.setenv("HARDLINE_AGENT", "codex")
+    wake = codex_queue.CodexWake(queue=Queue())
+    server._codex_wake[:] = [wake]
+    for source, recorded in (("subagent", []), ("user", [(THREAD,)])):
+        assert wake.observe({"_meta": meta(source=source)}) is None
+        assert server._announce_self() == f"codex:{THREAD}"
+        assert sql(own_store, "SELECT thread FROM thread_addresses") == recorded, source
+
+
+def test_another_threads_address_claimed_as_a_name_is_not_told_of(db, clock, state):
+    """This thread's next server would not get it back (``sessions.survey``)."""
+    mail(db, f"codex:{OTHER}")
+    bind(db, f"codex:{OTHER}", 1, pid=FIRST)
+    assert tell(db, clock) is None
+    sql(db, "INSERT INTO thread_addresses (thread, pid, process_key) VALUES (?, ?, 'gone')", OTHER, FIRST)
+    assert tell(db, clock) == OTHER
 
 
 # ── how often ────────────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/codex_queue.py",
-  "before": "    if parsed is None or not _top_level(*parsed):\n        return None\n",
-  "after": "    if parsed is None:\n        return None\n",
+  "before": "    return thread if thread and _top_level(meta, thread, turn) else None\n",
+  "after": "    return thread\n",
   "tests": [
     "tests/test_thread_names.py::test_a_request_is_attributed_only_to_its_own_top_level_thread",
     "tests/test_thread_names.py::test_a_thread_without_a_source_is_top_level_only_as_its_own_root[child]"

@@ -1,0 +1,11 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            if len(named) > 1:\n",
+  "after": "            if thread is None or len(named) > 1:\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_call_that_names_no_thread_uses_the_launchers_lane[none]",
+    "tests/test_codex_binding.py::test_a_call_that_names_no_thread_uses_the_launchers_lane[empty]",
+    "tests/test_codex_binding.py::test_a_call_that_names_no_thread_uses_the_launchers_lane[field-gone]",
+    "tests/test_codex_binding.py::test_a_call_that_names_no_thread_uses_the_launchers_lane[not-a-uuid]"
+  ]
+}

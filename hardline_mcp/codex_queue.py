@@ -2,9 +2,9 @@
 
 Codex has no channel to push into, but ``codex queue`` puts a user turn into a
 running thread, which starts as soon as the thread is idle. The thread comes
-from Codex itself: every ``tools/call`` carries it in ``_meta``, read here
-through ``channel.tap``'s ``on_call`` hook. The gate, the new-mail rule and the
-delivery facts are ``announce.Announcer``'s.
+from Codex itself: every ``tools/call`` carries it in ``_meta``, which the
+server hands to ``observe`` before the tool runs. The gate, the new-mail rule and
+the delivery facts are ``announce.Announcer``'s.
 
 A busy thread is steered first (rev 3): the same notice goes into the turn
 that last called hardline, through ``codex_steer``, and is queued only when
@@ -50,28 +50,32 @@ def _uuid(value) -> Optional[str]:
         return None
 
 
-def _parse(meta) -> Optional[tuple[str, dict]]:
-    """``(thread, turn metadata)`` from a ``tools/call`` ``_meta``, or None: the
-    thread a valid UUID, the turn metadata a dict naming that thread or none."""
-    turn = meta.get("x-codex-turn-metadata") if isinstance(meta, dict) else None
-    if not isinstance(turn, dict):
-        return None
-    thread = _uuid(meta.get("threadId"))
-    if thread is None or turn.get("thread_id") not in (None, thread):
-        return None
-    return thread, turn
+def _parse(meta) -> tuple[Optional[str], dict]:
+    """``(thread, turn metadata)`` from a ``tools/call`` ``_meta``: the thread that
+    called, top-level or not, None if it names none as a valid UUID."""
+    meta = meta if isinstance(meta, dict) else {}
+    turn = meta.get("x-codex-turn-metadata")
+    return _uuid(meta.get("threadId")), turn if isinstance(turn, dict) else {}
 
 
-def _top_level(thread: str, turn: dict) -> bool:
-    """Whether Codex names ``thread`` a top-level thread: a ``user`` source, or
-    no source from a client that sends none (Codex Desktop, #114) with the
-    root's own session. Codex gives every child its root's ``session_id``,
-    never its own thread's, and sets a ``parent_thread_id`` or a source on
-    the children it spawns (``core/src/session/session.rs``, rust-v0.164.0)."""
+def _top_level(meta: dict, thread: str, turn: dict) -> bool:
+    """Whether Codex names ``thread`` a top-level thread.
+
+    Codex gives every child its root's session, never its own thread's, and sets
+    a parent or a source on the children it spawns (``core/src/session/session.rs``,
+    rust-v0.164.0). So a parent, or an id that is not the thread's own, settles it
+    whatever the source. Then a ``user`` source is enough. A client that sends no
+    source (Codex Desktop, #114) has to name the session, and for a thread an
+    agent created, which Desktop makes a root of its own, every id must be there."""
+    if meta.get("parentThreadId") is not None or turn.get("parent_thread_id") is not None:
+        return False
+    ids = (meta.get("sessionId"), turn.get("session_id"), turn.get("thread_id"))
+    if any(given not in (None, thread) for given in ids):
+        return False
     source = turn.get("thread_source")
-    if source is not None:
-        return source == "user"
-    return turn.get("parent_thread_id") is None and turn.get("session_id") == thread
+    if source == "agent_created_thread":
+        return None not in ids
+    return source == "user" or (source is None and ids[1] is not None)
 
 
 def _names(keys) -> str:
@@ -112,13 +116,10 @@ def shape(meta) -> str:
 def thread_of(meta) -> Optional[str]:
     """The top-level Codex thread a request came from, or None.
 
-    What a claim is attributed to: ``_meta`` as ``_parse`` accepts it, from a
-    top-level thread. A subagent's request names its own thread, never the one
-    its parent's names belong to."""
-    parsed = _parse(meta)
-    if parsed is None or not _top_level(*parsed):
-        return None
-    return parsed[0]
+    What a claim is attributed to. A subagent's request names its own thread,
+    never the one its parent's names belong to."""
+    thread, turn = _parse(meta)
+    return thread if thread and _top_level(meta, thread, turn) else None
 
 
 # The tool Codex's SessionStart hook calls (docs/codex-queue-wake.md, "Pinned
@@ -152,6 +153,8 @@ def hook_thread(meta, thread, source) -> tuple[Optional[str], str]:
     own = _uuid(meta.get("threadId"))
     if own is None:
         return None, "no threadId"
+    if meta.get("parentThreadId") is not None or meta.get("sessionId", own) != own:
+        return None, "conflicting SessionStart identity"
     if _uuid(thread) != own:
         return None, "the thread named is not the one calling"
     if source not in HOOK_SOURCES:
@@ -182,7 +185,11 @@ class CodexWake(announce.Announcer):
         super().__init__(**kw)
         self.queue = queue
         self.steer = steer
-        self.turn: Optional[str] = None  # the pinned thread's latest turn that called us
+        # The one thread this server serves: the first a call names, for good.
+        # ``address``, whom notices go to, is None until that thread is known to
+        # be a top-level one, and then the same.
+        self.thread: Optional[str] = None
+        self.turn: Optional[str] = None  # that thread's latest turn that called us
         # Why notices are not steered, or None. Decided at the first poll, so
         # no other client ever imports websockets.
         self.unsteered: Optional[str] = UNDECIDED
@@ -286,31 +293,23 @@ class CodexWake(announce.Announcer):
         super().declare()
         self._routes_dirty = True
 
-    def arm(self, client: dict) -> None:
-        client["on_call"] = self.observe
-
     def pinned(self) -> Optional[str]:
-        """The thread this connection is pinned to, stopped or not."""
+        """The top-level thread this connection is pinned to: whom notices go to."""
         with self._lock:
             return self.address
 
-    def attribution(self, thread: Optional[str]) -> Optional[str]:
-        """``thread`` if names may be bound to it now: it is the pinned thread
-        and no second top-level thread has stopped the wake. Memory only."""
-        with self._lock:
-            return thread if thread is not None and thread == self.address and not self.stopped else None
-
-    def _unpinned(self, meta, parsed) -> None:
+    def _unpinned(self, meta, turn: dict) -> None:
         """A call that pinned nothing, recorded on the route row. Only a
-        top-level thread is ever the address. One Codex names as another kind
+        top-level thread is ever woken. One Codex names as another kind
         marks the server, so a sender learns nothing will announce this lane's
-        mail (#109); a missing or malformed source is no evidence of either,
-        so only the call's shape is kept, for why it pinned nothing (#114).
+        mail (#109); a missing or malformed source, or a root's whose ids
+        disagree, is no evidence of either, so only the call's shape is kept,
+        for why it pinned nothing (#114).
         Caller holds ``_lock``."""
         if self.routes.get("last_route") is not None:
             return  # marked already
-        source = parsed[1].get("thread_source") if parsed else None
-        if isinstance(source, str) and source:
+        source = turn.get("thread_source")
+        if isinstance(source, str) and source not in ("", "user", "agent_created_thread"):
             self.routes["last_route"] = delivery.NOT_TOP_LEVEL
             reason = f"thread_source {source!r}"
         else:
@@ -319,73 +318,59 @@ class CodexWake(announce.Announcer):
             self.routes["last_route_reason"] = reason
             self._routes_dirty = True
 
-    def _pin(self, thread: str) -> None:
-        """Make ``thread`` the address. Caller holds ``_lock``."""
+    def _pin(self) -> None:
+        """This server's thread is a top-level one: wake it. Caller holds ``_lock``."""
         self.routes = {}  # pinned after all: not what the row said
-        self.address = thread
+        self.address = self.thread
         self.declare()
         # The first poll after the pin restores this thread's names
         # (server._restore_pending), not the one FULFIL_S later.
         self._last_fulfil = None
 
-    def _stop(self, thread: str) -> None:
-        """A second top-level thread called: wake no more. Caller holds ``_lock``."""
-        self.stopped = True
-        if self.facts.get("last_push_at"):
-            # Nothing will announce again: stop reading as receipted.
-            # Dated from the push, as an unanswered one always is, so a
-            # receipt before the stop and after it read alike.
-            self.facts["oldest_unreceipted_at"] = (
-                self.facts.get("oldest_unreceipted_at") or self.facts["last_push_at"]
-            )
-            self._dirty = True
-        self._notes.append(
-            f"codex wake stopped: a second top-level thread {thread} called "
-            f"this connection, pinned to {self.address}"
-        )
-
     def pin_from_hook(self, thread: str) -> str:
         """Pin ``thread``, which Codex's SessionStart hook named as this
         session's own (``hook_thread``): the same pin a first top-level call
         makes, at the start of the first turn rather than whenever the model
-        first calls hardline. Returns ``pinned``, ``already`` (pinned to it),
-        ``stopped`` (the wake was stopped already) or ``conflict`` (pinned to
-        another thread: this one stops the wake, as a second top-level call
-        does)."""
+        first calls hardline. Returns ``pinned``, ``already`` (pinned to it) or
+        ``conflict`` (this server serves another thread, and keeps it)."""
         with self._lock:
-            if self.address is None:
-                self._pin(thread)
-                return "pinned"
-            if self.stopped:
-                return "stopped"
-            if thread == self.address:
+            if self.thread not in (None, thread):
+                return "conflict"
+            self.thread = thread
+            if self.address is not None:
                 return "already"
-            self._stop(thread)
-            return "conflict"
+            self._pin()
+            return "pinned"
 
-    def observe(self, params) -> None:
-        """One ``tools/call``: pin the thread, or detect a conflicting one.
+    def observe(self, params) -> Optional[str]:
+        """One ``tools/call``: learn whose it is, or return why it is refused.
 
-        The address is the first top-level thread; a second one stops waking
-        for good rather than migrate. A call on the pinned thread also leaves
-        its turn id, the candidate a notice is steered into. Called on the
-        event loop: memory only, under the lock.
+        The first thread named is the one this server serves; a call naming any
+        other is refused and changes nothing, since the mail, the names and the
+        jobs here are the first one's. A call that names no thread is no evidence,
+        so it is never refused. A top-level call pins the wake, and leaves its turn
+        id, the candidate a notice is steered into. Called on the event loop:
+        memory only, under the lock.
         """
         meta = params.get("_meta") if isinstance(params, dict) else None
-        if isinstance(meta, dict) and params.get("name") == HOOK_TOOL \
-                and "x-codex-turn-metadata" not in meta:
-            return  # a hook's call: the tool itself decides (pin_from_hook)
-        parsed = _parse(meta)
+        thread, turn = _parse(meta)
         with self._lock:
-            if self.address is None and (parsed is None or not _top_level(*parsed)):
-                self._unpinned(meta, parsed)
-                return
-            if parsed is None:
-                return
-            thread, turn = parsed
-            if self.address is None:
-                self._pin(thread)
-            elif thread != self.address and _top_level(thread, turn) and not self.stopped:
-                self._stop(thread)
-            if thread == self.address:
+            named = dict.fromkeys((self.thread, thread, _uuid(turn.get("thread_id"))))
+            named.pop(None, None)
+            if len(named) > 1:
+                return (
+                    "refused: a hardline server serves one Codex thread, and here more "
+                    f"than one is named: {', '.join(named)}. Each needs a server of its "
+                    "own: restart this session to get one"
+                )
+            if isinstance(meta, dict) and params.get("name") == HOOK_TOOL \
+                    and "x-codex-turn-metadata" not in meta:
+                return None  # a hook's call: the tool itself decides (pin_from_hook)
+            self.thread = self.thread or thread
+            if thread and _top_level(meta, thread, turn):
+                if self.address is None:
+                    self._pin()
                 self.turn = _uuid(turn.get("turn_id")) or self.turn
+            elif self.address is None:
+                self._unpinned(meta, turn if thread else {})
+            return None

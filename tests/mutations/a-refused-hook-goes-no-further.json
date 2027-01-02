@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            if len(named) > 1:\n",
+  "after": "            if len(named) > 1 and (params.get(\"name\") != HOOK_TOOL or turn):\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_refused_hook_and_a_call_that_names_no_thread_announce_nothing"
+  ]
+}

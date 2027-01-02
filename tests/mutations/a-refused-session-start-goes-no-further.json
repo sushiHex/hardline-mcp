@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "            if refused and tool:\n",
+  "after": "            if refused and tool and name != codex_queue.HOOK_TOOL:\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_refused_hook_and_a_call_that_names_no_thread_announce_nothing"
+  ]
+}

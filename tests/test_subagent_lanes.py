@@ -59,6 +59,13 @@ def test_only_a_named_source_marks_the_server(source, marked):
         assert route is None and reason.startswith("unpinned: "), (route, reason)
 
 
+def test_a_root_whose_ids_disagree_is_not_marked_as_another_kind():
+    wake = codex_queue.CodexWake(queue=Queue(), steer=Steer())
+    wake.observe({"_meta": {**meta(), "sessionId": OTHER}})
+    assert wake.address is None and wake.routes.get("last_route") is None
+    assert (wake.routes.get("last_route_reason") or "").startswith("unpinned: ")
+
+
 def test_an_unpinned_call_records_its_shape_never_a_value():
     """Seen 2026-10-23: a Codex Desktop thread's server never pinned, and
     nothing said what its calls carried."""
@@ -112,8 +119,9 @@ async def test_an_unpinned_shape_is_stored_and_a_pin_clears_it(lane):
     queue = Queue()
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
-        await call(wire, thread=OTHER, source=None)
+        assert "error" not in await call(wire, source=None)
         await _until(lambda: (facts().get("last_route_reason") or "").startswith("unpinned: "))
+        assert "_meta keys [sessionId, threadId, x-codex-turn-metadata];" in facts()["last_route_reason"]
         assert facts().get("last_route") is None
         sent = await server.send(from_agent="claude", to_agent=lane, message="hi")
         assert sent["recipient_delivery"] == "unknown", "a shape is no evidence of either"
@@ -140,7 +148,7 @@ async def test_a_top_level_call_after_a_subagents_clears_the_stored_mark(lane):
     queue = Queue()
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
-        await call(wire, thread=OTHER, source="subagent")
+        assert "error" not in await call(wire, source="subagent")
         await _until(lambda: facts().get("last_route") == delivery.NOT_TOP_LEVEL)
         await call(wire)
         # Before any notice could write a route over it: the pin itself clears it.

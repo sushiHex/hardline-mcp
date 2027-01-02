@@ -98,15 +98,6 @@ def test_a_notice_for_lanes_held_before_is_resent_too(monkeypatch):
     assert wake.poll() == (address, nonce, None)
 
 
-def test_a_stopped_wake_sends_nothing_again(monkeypatch):
-    wake = _wake(monkeypatch)
-    _, nonce, _ = wake.poll()
-    wake.unsettled(nonce, "x")
-    wake.stopped = True  # a second top-level thread: no further notices
-    wake.monotonic.now += announce.RETRY_S
-    assert wake.poll() is None
-
-
 def test_a_resend_leaves_the_push_owed_since_the_first(monkeypatch):
     wake = _wake(monkeypatch)
     _, nonce, _ = wake.poll()

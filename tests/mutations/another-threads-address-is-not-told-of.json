@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "    if bindings.another_threads(binding[\"lane\"], binding[\"thread\"]):\n",
+  "after": "    if False:\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_another_threads_address_claimed_as_a_name_is_not_told_of"
+  ]
+}
