@@ -71,7 +71,7 @@ import functools
 import os
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -462,6 +462,95 @@ def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[t
     return None
 
 
+# ── names no server will announce (docs/codex-queue-wake.md) ─────────────────
+
+_NOTICE_REST = timedelta(hours=1)  # between two attempts at one thread
+
+
+def _unserved(conn, binding: sqlite3.Row, probe: Callable[..., str]) -> bool:
+    """No server will announce mail at this bound name: the one that held it is
+    DEAD, and no process may be holding it now, this one included."""
+    return probe(binding["pid"], binding["process_key"]) == DEAD and not _refusal(
+        conn, binding["lane"], None, probe
+    )
+
+
+def _due_thread(conn, now: datetime, probe: Callable[..., str]) -> Optional[str]:
+    """The thread to tell now, or None. It has an unserved name with mail newer
+    than it was last told of, whose dead server is not the one it was told about,
+    and was not tried within ``_NOTICE_REST``; a ``tried_at`` ahead of ``now`` is
+    a clock set back since. Tried longest ago goes first, so a thread that keeps
+    failing starves no other."""
+    rows = conn.execute(
+        "SELECT n.lane, n.thread, n.pid, n.process_key FROM thread_names n"
+        " LEFT JOIN thread_notices t ON t.thread = n.thread AND t.lane = n.lane"
+        " WHERE (SELECT MAX(id) FROM messages WHERE recipient = n.lane AND acked_at IS NULL)"
+        " > COALESCE(t.told_id, 0)"
+        " AND NOT (t.told_pid IS n.pid AND t.told_key IS n.process_key)"
+        " AND NOT EXISTS (SELECT 1 FROM thread_notices r WHERE r.thread = n.thread"
+        " AND r.tried_at > ? AND r.tried_at <= ?)"
+        " ORDER BY (SELECT MAX(tried_at) FROM thread_notices WHERE thread = n.thread)",
+        (_iso(now - _NOTICE_REST), _iso(now)),
+    ).fetchall()
+    return next((r["thread"] for r in rows if _unserved(conn, r, probe)), None)
+
+
+def reserve_notice(
+    *, now_fn: Callable[[], datetime] = _default_now, db_path: Optional[Path] = None
+) -> Optional[dict]:
+    """Reserve an attempt to tell one Codex thread of mail no server will
+    announce, or None when none is due.
+
+    Looked for without the writer, then decided under it, by a clock read there:
+    to one read before the wait, an attempt another server made meanwhile would
+    lie in the future. Every unserved name of the thread is in the attempt, due
+    or not, since one notice has the session read them all.
+    """
+    # One answer per process throughout: a second could leave the thread chosen
+    # with no name to reserve.
+    probe = functools.lru_cache(maxsize=None)(instance_state)
+    with closing(_connect(db_path)) as conn:
+        if _due_thread(conn, now_fn(), probe) is None:
+            return None
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = now_fn()
+            thread = _due_thread(conn, now, probe)
+            if thread is None:
+                return None
+            bound = conn.execute(
+                "SELECT lane, pid, process_key FROM thread_names WHERE thread = ?", (thread,)
+            ).fetchall()
+            names = [tuple(r) for r in bound if _unserved(conn, r, probe)]
+            # Two statements, not INSERT OR REPLACE: what it was told stays.
+            conn.executemany(
+                "INSERT OR IGNORE INTO thread_notices (thread, lane, tried_at) VALUES (?, ?, '')",
+                [(thread, lane) for lane, _, _ in names],
+            )
+            conn.executemany(
+                "UPDATE thread_notices SET tried_at = ? WHERE thread = ? AND lane = ?",
+                [(_iso(now), thread, lane) for lane, _, _ in names],
+            )
+            newest = conn.execute("SELECT MAX(id) FROM messages").fetchone()[0]
+    return {"thread": thread, "tried_at": _iso(now), "names": names, "newest": newest}
+
+
+def notice_told(reservation: dict, *, db_path: Optional[Path] = None) -> None:
+    """Codex took the notice: these names are not told again until another server
+    has held them and gone. Only this attempt's rows, never a later one's."""
+    with closing(_connect(db_path)) as conn:
+        with conn:
+            conn.executemany(
+                "UPDATE thread_notices SET told_pid = ?, told_key = ?, told_id = ?"
+                " WHERE thread = ? AND lane = ? AND tried_at = ?",
+                [
+                    (pid, key, reservation["newest"],
+                     reservation["thread"], lane, reservation["tried_at"])
+                    for lane, pid, key in reservation["names"]
+                ],
+            )
+
+
 def _grant(conn, *, pid, lane, agent, label, key, cwd, stamp, host_pid, host_key) -> None:
     """Make ``lane`` this process's: end every other hold on it, and write its
     one (process, lane) row.
@@ -512,8 +601,11 @@ def _grant(conn, *, pid, lane, agent, label, key, cwd, stamp, host_pid, host_key
         )
 
 
-def _refusal(conn, lane: str, pid: int, probe: Callable[..., str] = None) -> dict | None:
+def _refusal(
+    conn, lane: str, pid: Optional[int], probe: Callable[..., str] = None
+) -> dict | None:
     """One ownership rule; acquisition reserves the writer before evaluating it.
+    The process ``pid`` is exempt from it; None exempts nobody.
     ``probe`` stands in for ``instance_state`` in every liveness question."""
     rows = list(conn.execute("SELECT * FROM agent_sessions WHERE lane = ?", (lane,)))
     existing = [

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        if _due_thread(conn, now_fn(), probe) is None:\n            return None\n        with conn:\n            conn.execute(\"BEGIN IMMEDIATE\")\n            now = now_fn()\n",
+  "after": "        now = now_fn()\n        if _due_thread(conn, now, probe) is None:\n            return None\n        with conn:\n            conn.execute(\"BEGIN IMMEDIATE\")\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_the_clock_is_read_under_the_writer"
+  ]
+}

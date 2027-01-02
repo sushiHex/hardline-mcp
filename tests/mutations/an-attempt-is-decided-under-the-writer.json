@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        if _due_thread(conn, now_fn(), probe) is None:\n            return None\n        with conn:\n            conn.execute(\"BEGIN IMMEDIATE\")\n            now = now_fn()\n            thread = _due_thread(conn, now, probe)\n",
+  "after": "        thread = _due_thread(conn, now_fn(), probe)\n        with conn:\n            conn.execute(\"BEGIN IMMEDIATE\")\n            now = now_fn()\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_two_servers_at_once_make_one_attempt"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "inbox with agent='codex', auto_ack=false, receipt='{nonce}', \"",
+  "after": "inbox(agent='codex', auto_ack=false, receipt='{nonce}') \"",
+  "tests": [
+    "tests/test_codex_queue.py::test_an_npm_installed_codex_can_be_handed_the_notice"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        await anyio.to_thread.run_sync(_stage, _tell_unserved_thread)\n",
+  "after": "        await _in_thread(_stage, _tell_unserved_thread)\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_slow_codex_queue_delays_no_mail_of_this_servers_own"
+  ]
+}

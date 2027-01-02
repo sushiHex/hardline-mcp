@@ -193,7 +193,9 @@ A running session is woken when its lanes get mail; the agent then calls
   last resort.
 - **Codex:** woken through `codex queue` once its top-level thread has made a
   Hardline call, or from its first turn with a `SessionStart` hook. A busy
-  turn that called Hardline gets the notice steered into it instead.
+  turn that called Hardline gets the notice steered into it instead. Mail to a
+  name the thread claimed can start a turn there even after its Hardline server
+  has gone, until `release_session`.
 
 `list_agents().you` reports the `transport` in use and whether wakes are being
 receipted (`delivery`). Allowlist `inbox` and `ack` so a woken turn does not

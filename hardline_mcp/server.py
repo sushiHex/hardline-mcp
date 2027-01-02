@@ -25,6 +25,7 @@ import json
 import math
 import os
 import random
+import secrets
 import threading
 import time
 import traceback
@@ -706,7 +707,8 @@ def _regain_lanes() -> list[str]:
 
 
 def _stage(step, fallback=None):
-    """Run one stage of ``_regain_lanes``; log a failure and go on."""
+    """Run one stage of ``_regain_lanes``, or a round of ``_tell_unserved_threads``;
+    log a failure and go on."""
     try:
         return step()
     except Exception as exc:  # noqa: BLE001 - one stage must not starve the rest
@@ -3324,8 +3326,9 @@ async def serve_streams(
     resolve_inbox: "Callable[[], claude_inbox.Inbox | None]" = lambda: None,
     fronted: bool = False,
 ) -> None:
-    """Serve on the given streams: FastMCP's own ``Server.run``, plus the wakes and
-    a ``fronted`` server's offer to be replaced.
+    """Serve on the given streams: FastMCP's own ``Server.run``, plus the wakes, the
+    notices to Codex threads nobody serves, and a ``fronted`` server's offer to
+    be replaced.
 
     The initialize result declares ``experimental["claude/channel"]``, which
     FastMCP's ``run_stdio_async`` cannot - it passes no experimental
@@ -3352,6 +3355,7 @@ async def serve_streams(
             _wake_claude, write.clone(), pusher, initialized, client, resolve_inbox, fronted
         )
         tg.start_soon(wake.run, initialized, client)
+        tg.start_soon(_tell_unserved_threads)
         await low.run(forward_recv, write, options)
         tg.cancel_scope.cancel()
 
@@ -3430,6 +3434,39 @@ async def _offer_replacement(out, wake: "announce.Announcer") -> None:
                 channel._log(f"no replacement offered: {type(exc).__name__}: {exc}")
             wake.rest(False)  # not when this ends: a wake that ends stays quiet
         await anyio.sleep(_OFFER_CHECK_S)
+
+
+_UNSERVED_CHECK_S = 60.0
+
+
+async def _tell_unserved_threads() -> None:
+    """Run ``_tell_unserved_thread`` every minute, in every server whatever its
+    client: the thread's own is the one that is gone. A task of its own, since
+    ``codex queue`` can take its whole timeout and this server's mail must not
+    wait for that. The first wait is random, so that servers started together
+    spread out."""
+    await anyio.sleep(random.uniform(0, _UNSERVED_CHECK_S))
+    while True:
+        await anyio.to_thread.run_sync(_stage, _tell_unserved_thread)
+        await anyio.sleep(_UNSERVED_CHECK_S)
+
+
+def _tell_unserved_thread() -> None:
+    """Queue the notice to one Codex thread with mail no server will announce
+    (``sessions.reserve_notice``). The turn it starts brings the thread's names
+    back; its receipt, which no server issued, proves nothing. A failure is only
+    logged: the attempt, never marked told, is due again after its rest."""
+    if adapters.agent_command("codex").source == "bare":
+        return  # no Codex here: leave the attempt to a server that has one
+    reservation = sessions.reserve_notice()
+    if reservation is None:
+        return
+    thread = reservation["thread"]
+    result = adapters.queue_codex(thread, codex_queue.notice(secrets.token_hex(8)))
+    if result.get("ok"):
+        sessions.notice_told(reservation)
+    else:
+        channel._log(f"codex thread {thread} not told of its mail: {result.get('error')}")
 
 
 def _unregister_self() -> None:

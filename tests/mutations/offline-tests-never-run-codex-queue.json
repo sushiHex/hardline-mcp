@@ -1,0 +1,8 @@
+{
+  "file": "tests/conftest.py",
+  "before": "        if argv[1:2] == [\"queue\"]:\n",
+  "after": "        if False:\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_an_offline_test_cannot_reach_the_real_codex_queue"
+  ]
+}

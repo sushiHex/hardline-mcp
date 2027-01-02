@@ -295,7 +295,7 @@ def test_the_notice_is_exactly_this_text():
     user's authority."""
     assert codex_queue.notice("0a1b2c3d") == (
         "[hardline] New mail. Call hardline's "
-        "inbox(agent='codex', auto_ack=false, receipt='0a1b2c3d') "
+        "inbox with agent='codex', auto_ack=false, receipt='0a1b2c3d', "
         "even if already read: the receipt re-arms these notices. "
         "Ack what you handle; "
         "while more is true, read on with after_id=last_message_id. "
@@ -558,6 +558,16 @@ def test_codex_queue_is_run_with_the_resolved_codex_and_no_write_gate(monkeypatc
     assert seen["timeout_s"] == adapters._CODEX_QUEUE_TIMEOUT_S
     env = seen["env"] if seen["env"] is not None else dict(os.environ)  # None inherits
     assert "HARDLINE_ALLOW_WRITE" not in env
+
+
+def test_an_npm_installed_codex_can_be_handed_the_notice(monkeypatch):
+    """``codex.cmd`` runs through cmd.exe, and what cmd.exe acts on is refused."""
+    seen = []
+    monkeypatch.setattr(adapters, "_ON_WINDOWS", True)
+    monkeypatch.setattr(adapters, "_prefix_for", lambda agent: ["C:/npm/codex.cmd", "exec"])
+    monkeypatch.setattr(adapters, "_run_cmd", lambda argv, **kw: seen.append(argv) or {"ok": True})
+    adapters.queue_codex(THREAD, codex_queue.notice("0a1b2c3d"))
+    assert adapters._batch_argument_refused(seen[0]) is None
 
 
 def test_a_thread_id_that_disagrees_with_its_turn_metadata_is_ignored():

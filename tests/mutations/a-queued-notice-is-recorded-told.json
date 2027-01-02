@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        sessions.notice_told(reservation)\n",
+  "after": "        pass\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_the_notice_is_the_constant_one_and_queued_once"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "ORDER BY (SELECT MAX(tried_at)",
+  "after": "ORDER BY (SELECT MIN(tried_at)",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_threads_turn_counts_from_its_latest_attempt"
+  ]
+}

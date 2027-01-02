@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        tg.start_soon(_tell_unserved_threads)\n",
+  "after": "",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_server_tells_threads_whatever_its_client"
+  ]
+}
