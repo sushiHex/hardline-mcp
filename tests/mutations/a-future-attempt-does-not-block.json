@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        \" AND r.tried_at > ? AND r.tried_at <= ?)\"\n",
+  "after": "        \" AND r.tried_at > ? AND ? IS NOT NULL)\"\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_an_attempt_dated_in_the_future_does_not_block"
+  ]
+}

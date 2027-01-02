@@ -27,10 +27,12 @@ UNDECIDED = "not decided yet"  # queue until steering is known to work
 
 
 def notice(nonce: str) -> str:
-    """The whole queued text: constant but for the server-generated nonce."""
+    """The whole queued text: constant but for the server-generated nonce.
+    Nothing in it that cmd.exe acts on, parentheses included: an npm-installed
+    ``codex`` is a batch file (``adapters._batch_argument_refused``)."""
     return (
         "[hardline] New mail. Call hardline's "
-        f"inbox(agent='codex', auto_ack=false, receipt='{nonce}') "
+        f"inbox with agent='codex', auto_ack=false, receipt='{nonce}', "
         "even if already read: the receipt re-arms these notices. "
         "Ack what you handle; "
         "while more is true, read on with after_id=last_message_id. "

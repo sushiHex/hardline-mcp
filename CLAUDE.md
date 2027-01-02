@@ -99,7 +99,9 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
   through the ordinary ownership rule (`sessions.survey`/`sessions.restore`,
   `server._restore_pending`), and async admission refuses a result addressed to
   the parent-derived lane while the thread has names the server does not hold.
-  See "A Codex thread's names" in `docs/session-continuity.md`.
+  See "A Codex thread's names" in `docs/session-continuity.md`. When such a
+  name's server is dead and mail waits, any server queues the notice to the thread
+  (`sessions.reserve_notice`, `server._tell_unserved_threads`, `thread_notices`).
 - `report.py` audits a store read-only (`mode=ro`, one snapshot, never
   `mailbox._connect`): which revisions the registered servers run (recorded
   in `process_revisions`, keyed by process identity), whether the legacy

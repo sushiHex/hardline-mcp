@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        \" AND NOT (t.told_pid IS n.pid AND t.told_key IS n.process_key)\"\n",
+  "after": "",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_dead_server_costs_one_notice_however_much_mail_arrives"
+  ]
+}

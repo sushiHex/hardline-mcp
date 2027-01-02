@@ -67,9 +67,10 @@ Renaming retains earlier lanes so outstanding replies remain reachable.
 `release_session(label="review")` relinquishes a name you hold; release it only
 when you no longer need its mail. Runtime names must be reclaimed after an MCP
 reconnect or a relaunch, though an automatic or configured lane registers again
-by itself (see [names held before](#names-held-before)). A label is reusable: a
-successful later claimant inherits its unread backlog, counted in the result's
-`inherited_unread`.
+by itself (see [names held before](#names-held-before)), as does a name claimed
+in a [Codex thread](session-continuity.md#a-codex-threads-names-2026-10-16). A
+label is reusable: a successful later claimant inherits its unread backlog,
+counted in the result's `inherited_unread`.
 
 ### Wait for a held name
 

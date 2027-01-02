@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "\" > COALESCE(t.told_id, 0)\"",
+  "after": "\" > 0\"",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_name_taken_back_is_told_again_for_newer_mail_only",
+    "tests/test_unserved_threads.py::test_a_failed_attempt_forgets_nothing_told_before"
+  ]
+}

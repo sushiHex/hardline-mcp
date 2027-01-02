@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "        conn, binding[\"lane\"], None, probe\n",
+  "after": "        conn, binding[\"lane\"], current_identity()[0], probe\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_name_this_process_holds_is_its_own_to_announce"
+  ]
+}

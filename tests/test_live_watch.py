@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from hardline_mcp import adapters, mailbox, watch
+from hardline_mcp import adapters, mailbox, procid, server, watch
 
 
 pytestmark = pytest.mark.skipif(
@@ -462,6 +462,41 @@ def test_claude_monitor_idle_isolation_and_stop(tmp_path, db, own_store):
             process.stdin.close()
 
 
+@contextlib.contextmanager
+def app_server(executable, root):
+    """A Codex app-server of its own, with this test as its client."""
+    connect = pytest.importorskip("websockets.sync.client").connect
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        endpoint = f"ws://127.0.0.1:{reservation.getsockname()[1]}"
+    with client_process(
+        [executable, "app-server", "--listen", endpoint],
+        root,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    ) as process:
+        for _ in range(100):
+            assert process.poll() is None, f"app-server exited; see {root / 'runtime.log'}"
+            try:
+                ws = connect(endpoint, proxy=None, open_timeout=1, close_timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("app-server listener did not start")
+        with ws:
+            host = Host(ws)
+            host.rpc(
+                "initialize",
+                {
+                    "clientInfo": {"name": "hardline_acceptance", "version": "1"},
+                    "capabilities": {"experimentalApi": True},
+                },
+            )
+            ws.send(json.dumps({"method": "initialized", "params": {}}))
+            yield host
+
+
 def test_codex_queue_wake_end_to_end(tmp_path, db, own_store):
     """Nothing bound by hand: hardline, spawned by Codex as its MCP server,
     learns the thread from its own tool calls and wakes it with `codex queue`.
@@ -469,19 +504,16 @@ def test_codex_queue_wake_end_to_end(tmp_path, db, own_store):
     The thread is persistent (`codex queue` addresses the thread store) and is
     archived afterwards.
     """
-    websockets = pytest.importorskip("websockets.sync.client")
     executable = shutil.which("codex")
     if not executable:
         pytest.skip("Codex CLI is unavailable")
     with contextlib.closing(mailbox._connect(db)):
         pass
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        endpoint = f"ws://127.0.0.1:{reservation.getsockname()[1]}"
     tools = ("list_agents", "server_info", "inbox", "ack")
     lane = "codex:queue-probe"
     # Isolated as #42 isolates ask_codex: the user's own servers and
-    # connectors stay out, so nothing but hardline can stall or answer.
+    # connectors stay out, so nothing but hardline can stall or answer. Under
+    # a name of its own: the user's config may have a `hardline` already.
     configured, run = adapters._codex_mcp_servers(executable, None, str(tmp_path))
     assert configured is not None, run
     params = {
@@ -495,7 +527,7 @@ def test_codex_queue_wake_end_to_end(tmp_path, db, own_store):
             "features": {"apps": False, "plugins": False},
             "mcp_servers": {
                 **{name: {"enabled": False} for name in configured},
-                "hardline": {
+                "hardline_under_test": {
                     "command": sys.executable,
                     "args": ["-m", "hardline_mcp.server"],
                     "env": {
@@ -517,35 +549,7 @@ def test_codex_queue_wake_end_to_end(tmp_path, db, own_store):
         ),
     }
     thread = None
-    with (
-        client_process(
-            [executable, "app-server", "--listen", endpoint],
-            tmp_path,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-        ) as process,
-        contextlib.ExitStack() as stack,
-    ):
-        for _ in range(100):
-            assert process.poll() is None, f"app-server exited; see {tmp_path / 'runtime.log'}"
-            try:
-                ws = stack.enter_context(
-                    websockets.connect(endpoint, proxy=None, open_timeout=1, close_timeout=1)
-                )
-                break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            pytest.fail("app-server listener did not start")
-        host = Host(ws)
-        host.rpc(
-            "initialize",
-            {
-                "clientInfo": {"name": "hardline_acceptance", "version": "1"},
-                "capabilities": {"experimentalApi": True},
-            },
-        )
-        ws.send(json.dumps({"method": "initialized", "params": {}}))
+    with app_server(executable, tmp_path) as host:
         thread = host.rpc("thread/start", params)["thread"]["id"]
 
         def completed(n, timeout):
@@ -561,7 +565,7 @@ def test_codex_queue_wake_end_to_end(tmp_path, db, own_store):
                 remaining = deadline - time.monotonic()
                 assert remaining > 0, f"turn {n} did not complete within {timeout}s"
                 try:
-                    host.events.append(json.loads(ws.recv(timeout=min(remaining, 5))))
+                    host.events.append(json.loads(host.ws.recv(timeout=min(remaining, 5))))
                 except TimeoutError:
                     pass
 
@@ -602,3 +606,117 @@ def test_codex_queue_wake_end_to_end(tmp_path, db, own_store):
             subprocess.run(
                 [executable, "archive", thread], capture_output=True, timeout=60
             )
+
+
+def test_a_resumed_codex_thread_is_told_of_mail_its_ended_server_never_announced(
+    tmp_path, db, own_store
+):
+    """A thread claims a name and its app-server ends. Mail comes, and a new
+    app-server only resumes the thread: nobody prompts it, so its new hardline
+    server does not know it. One round of ``server._tell_unserved_thread`` here,
+    as any running server makes, has it read and ack the mail.
+
+    The new hardline server makes rounds too, the first within a minute: should it
+    be quicker than this one, the same code told the thread.
+    """
+    executable = shutil.which("codex")
+    if not executable:
+        pytest.skip("Codex CLI is unavailable")
+    with contextlib.closing(mailbox._connect(db)):
+        pass
+    lane = "codex:unserved-probe"
+    tools = ("register_session", "list_agents", "inbox", "ack")
+    configured, run = adapters._codex_mcp_servers(executable, None, str(tmp_path))
+    assert configured is not None, run
+    params = {
+        "cwd": str(tmp_path),
+        "sandbox": "read-only",
+        "approvalPolicy": "never",
+        "config": {
+            "features": {"apps": False, "plugins": False},
+            "mcp_servers": {
+                **{name: {"enabled": False} for name in configured},
+                "hardline_under_test": {
+                    "command": sys.executable,
+                    "args": ["-m", "hardline_mcp.server"],
+                    "env": {
+                        "HARDLINE_DB": str(db),
+                        "HARDLINE_AGENT": "codex",
+                        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+                    },
+                    "enabled_tools": list(tools),
+                    "tools": {name: {"approval_mode": "approve"} for name in tools},
+                },
+            },
+        },
+    }
+
+    def one(query, *args):
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            return conn.execute(query, args).fetchone()
+
+    def listen(host, until, what):
+        """Events only, never thread/read: see ``completed`` above."""
+        deadline = time.monotonic() + 240
+        while not until():
+            assert time.monotonic() < deadline, f"{what}: not within 240 s"
+            with contextlib.suppress(TimeoutError):
+                host.events.append(json.loads(host.ws.recv(timeout=2)))
+
+    def completed(host):
+        return any(e.get("method") == "turn/completed" for e in host.events)
+
+    thread, events = None, []
+    try:
+        with app_server(executable, tmp_path) as host:
+            events.append(host.events)
+            thread = host.rpc(
+                "thread/start",
+                {
+                    **params,
+                    "threadSource": "user",
+                    "developerInstructions": (
+                        "This is an isolated inbox acceptance session. No delegation, filesystem "
+                        "changes, or outgoing messages. When asked to get ready, call hardline's "
+                        "register_session(label='unserved-probe'), then reply READY."
+                    ),
+                },
+            )["thread"]["id"]
+            host.rpc(
+                "turn/start",
+                {
+                    "threadId": thread,
+                    "input": [{"type": "text", "text": "Get ready.", "text_elements": []}],
+                },
+            )
+            listen(host, lambda: completed(host), "the turn that claims the name")
+        bound = one("SELECT thread, pid, process_key FROM thread_names WHERE lane = ?", lane)
+        assert bound and bound[0] == thread, f"the claim was not bound to the thread: {bound}"
+        deadline = time.monotonic() + 30
+        while procid.instance_state(*bound[1:]) != procid.DEAD:
+            assert time.monotonic() < deadline, "the thread's first hardline server outlived Codex"
+            time.sleep(0.2)
+        sent = mailbox.send("claude", lane, "Isolated unserved-thread test data.", db_path=db)
+        with app_server(executable, tmp_path) as host:
+            events.append(host.events)
+            host.rpc("thread/resume", {"threadId": thread, **params})
+            started = time.monotonic()
+            server._tell_unserved_thread()
+            listen(
+                host,
+                lambda: one("SELECT acked_at FROM messages WHERE id = ?", sent["message_id"])[0],
+                "mail read and acked with no prompt",
+            )
+            print(f"Unserved thread read its mail in {time.monotonic() - started:.1f}s")
+            listen(host, lambda: completed(host), "the turn the notice started")
+            assert one("SELECT told_id FROM thread_notices WHERE lane = ?", lane) == (
+                sent["message_id"],
+            )
+            now = one("SELECT thread, pid, process_key FROM thread_names WHERE lane = ?", lane)
+            assert now and now[0] == thread and now[1:] != bound[1:], (
+                f"the thread's new server did not take its name back: {now}"
+            )
+    finally:
+        (tmp_path / "events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
+        if thread:
+            subprocess.run([executable, "archive", thread], capture_output=True, timeout=60)

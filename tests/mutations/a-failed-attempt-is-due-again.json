@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "_NOTICE_REST = timedelta(hours=1)",
+  "after": "_NOTICE_REST = timedelta(days=1)",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_failed_attempt_is_due_again_after_an_hour"
+  ]
+}

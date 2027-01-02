@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "\" AND NOT EXISTS (SELECT 1 FROM thread_notices r WHERE r.thread = n.thread\"",
+  "after": "\" AND NOT EXISTS (SELECT 1 FROM thread_notices r WHERE 0\"",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_failed_attempt_is_due_again_after_an_hour",
+    "tests/test_unserved_threads.py::test_two_servers_at_once_make_one_attempt"
+  ]
+}

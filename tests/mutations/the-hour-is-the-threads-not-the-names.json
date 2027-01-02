@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": "FROM thread_notices r WHERE r.thread = n.thread\"",
+  "after": "FROM thread_notices r WHERE r.thread = n.thread AND r.lane = n.lane\"",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_sibling_neither_silences_a_due_name_nor_is_told_for_a_live_server"
+  ]
+}

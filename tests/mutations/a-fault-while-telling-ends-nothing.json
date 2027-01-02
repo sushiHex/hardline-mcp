@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        await anyio.to_thread.run_sync(_stage, _tell_unserved_thread)\n",
+  "after": "        await anyio.to_thread.run_sync(_tell_unserved_thread)\n",
+  "tests": [
+    "tests/test_unserved_threads.py::test_a_fault_while_telling_ends_neither_the_server_nor_the_telling"
+  ]
+}
