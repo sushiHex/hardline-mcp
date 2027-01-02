@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "with anyio.move_on_after(ANSWER_S, shield=True), contextlib",
+  "after": "with anyio.move_on_after(ANSWER_S), contextlib",
+  "tests": [
+    "tests/test_bridge.py::test_a_call_a_dying_worker_can_no_longer_read_is_answered"
+  ]
+}

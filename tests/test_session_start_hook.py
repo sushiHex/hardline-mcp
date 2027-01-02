@@ -17,11 +17,6 @@ from test_codex_queue import OTHER, THREAD, Queue, codex, lane, meta  # noqa: F4
 from test_thread_names import bind, ctx_of, store  # noqa: F401 (fixture)
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 def hook_meta(thread=THREAD):
     """What Codex's hook MCP executor sends: the thread, and no turn."""
     return {"threadId": thread, "progressToken": 1}
@@ -77,16 +72,16 @@ def test_the_hook_pins_as_a_first_top_level_call_does():
     assert w.pin_from_hook(THREAD) == "already"
 
 
-def test_a_second_thread_from_the_hook_stops_the_wake():
+def test_a_second_thread_from_the_hook_leaves_the_first_ones_pin():
     """A fork or a clear in the same connection: never migrate."""
     w = codex_queue.CodexWake(queue=Queue())
     w.observe({"_meta": meta()})
     assert w.pin_from_hook(OTHER) == "conflict"
-    assert w.stopped and w.pinned() == THREAD
-    assert w.pin_from_hook(THREAD) == "stopped"
+    assert w.pinned() == w.thread() == THREAD
+    assert w.pin_from_hook(THREAD) == "already"
 
 
-def test_the_tap_leaves_the_hook_s_call_to_the_tool():
+def test_the_wake_leaves_the_hook_s_call_to_the_tool():
     """observe() must not mark the server unpinned for the hook's call: the
     tool decides, and a route row reading 'unpinned' would be wrong."""
     w = codex_queue.CodexWake(queue=Queue())

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/procid.py",
+  "before": "        pid = parent_pid_of(_served_as[0]) if _served_as is not None else os.getppid()\n",
+  "after": "        pid = os.getppid()\n",
+  "tests": [
+    "tests/test_front.py::test_a_worker_is_its_front_in_every_record"
+  ]
+}

@@ -2,10 +2,12 @@ import os
 import re
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from hardline_mcp import adapters, jobs, mailbox, procid, server, sessions, watch
+from test_mailbox import sql
 
 
 def create(db):
@@ -14,18 +16,37 @@ def create(db):
     )
 
 
+def _process_table(monkeypatch, chain, keys={}):
+    """This process under ``chain``, (image, pid) pairs from its parent upward,
+    walked by the real ``ancestry_snapshot``. Each ancestor is older than the
+    one below it, as a real chain is, unless ``keys`` says otherwise. Returns
+    what the OS answers, by pid: change ``parents``, ``images`` or ``keys`` and
+    the probes say so."""
+    me = os.getpid()
+    pids = [me] + [pid for _, pid in chain]
+    table = SimpleNamespace(
+        parents=dict(zip(pids, pids[1:])),
+        images={pid: image for image, pid in chain},
+        keys={pid: f"1:{100000 - pid}" for pid in pids[1:]}
+        | {me: "2:0"} | keys,
+    )
+    monkeypatch.setattr(adapters, "_session_anchor", [])
+    monkeypatch.setattr(adapters.os, "getppid", lambda: pids[1])
+    monkeypatch.setattr(procid, "current_identity", lambda: (me, table.keys[me]))
+    monkeypatch.setattr(procid, "parent_pid_of", lambda pid: table.parents.get(pid))
+    monkeypatch.setattr(procid, "image_name", lambda pid: table.images.get(pid))
+    monkeypatch.setattr(procid, "process_key", lambda pid: table.keys.get(pid))
+    monkeypatch.setattr(procid, "_pid_state", lambda pid: procid.ALIVE)
+    return table
+
+
 @pytest.mark.parametrize("listing", [False, True])
-def test_reused_owner_pid_is_lost_without_affecting_new_instance(tmp_path, listing):
-    db = tmp_path / "mb.db"
+def test_reused_owner_pid_is_lost_without_affecting_new_instance(listing, db):
     old, new = create(db), create(db)
     assert jobs.get(new, db_path=db)["owner_key"] == procid.process_key(os.getpid())
-    with mailbox._connect(db) as conn:
-        conn.execute(
-            "UPDATE jobs SET owner_key = 'previous-instance' WHERE job_id = ?", (old,)
-        )
-        conn.commit()
+    sql(db, "UPDATE jobs SET owner_key = 'previous-instance' WHERE job_id = ?", (old,))
     rows = (
-        jobs.listing(db_path=db)
+        jobs.listing_with_counts(db_path=db)[0]
         if listing
         else [jobs.get(old, db_path=db), jobs.get(new, db_path=db)]
     )
@@ -33,33 +54,19 @@ def test_reused_owner_pid_is_lost_without_affecting_new_instance(tmp_path, listi
     assert states == {old: jobs.LOST, new: jobs.QUEUED}
 
 
-def test_previous_owner_cannot_start_attach_or_finish(tmp_path):
-    db = tmp_path / "mb.db"
+def test_previous_owner_cannot_start_attach_or_finish(db):
     job_id = create(db)
-    with mailbox._connect(db) as conn:
-        conn.execute(
-            "UPDATE jobs SET owner_key = 'previous-instance' WHERE job_id = ?",
-            (job_id,),
-        )
-        conn.commit()
+    sql(db, "UPDATE jobs SET owner_key = 'previous-instance' WHERE job_id = ?", (job_id,))
     assert jobs.mark_running(job_id, db_path=db) is False
-    with mailbox._connect(db) as conn:
-        conn.execute("UPDATE jobs SET state = 'running' WHERE job_id = ?", (job_id,))
-        conn.commit()
+    sql(db, "UPDATE jobs SET state = 'running' WHERE job_id = ?", (job_id,))
     assert jobs.set_child_pid(job_id, 123, started_key="child", db_path=db) is False
     assert jobs.finish(job_id, result={"ok": True}, db_path=db) is False
     assert mailbox.inbox("claude:role", auto_ack=False, db_path=db)[0] == []
 
 
-def test_work_owned_by_reused_pid_does_not_block_role(tmp_path):
-    db = tmp_path / "mb.db"
+def test_work_owned_by_reused_pid_does_not_block_role(db):
     job_id = create(db)
-    with mailbox._connect(db) as conn:
-        conn.execute(
-            "UPDATE jobs SET owner_key = 'previous-instance' WHERE job_id = ?",
-            (job_id,),
-        )
-        conn.commit()
+    sql(db, "UPDATE jobs SET owner_key = 'previous-instance' WHERE job_id = ?", (job_id,))
     claimed = sessions.claim(
         agent="claude", label="role", pid=os.getpid() + 10000, db_path=db
     )
@@ -67,8 +74,7 @@ def test_work_owned_by_reused_pid_does_not_block_role(tmp_path):
 
 
 @pytest.mark.parametrize("host_state", [procid.DEAD, procid.UNKNOWN])
-def test_orphan_server_lifetime_follows_host(tmp_path, monkeypatch, host_state):
-    db = tmp_path / "mb.db"
+def test_orphan_server_lifetime_follows_host(monkeypatch, host_state, db):
     host_pid = os.getpid() + 10000
     state = [procid.ALIVE]
     monkeypatch.setattr(
@@ -112,14 +118,11 @@ def test_orphan_server_lifetime_follows_host(tmp_path, monkeypatch, host_state):
         )
 
 
-def test_prune_preserves_replaced_host_identity(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_prune_preserves_replaced_host_identity(monkeypatch, db):
     sessions.register(agent="codex", lane="codex:role", db_path=db)
 
     def probe_and_replace(row, probe=None):
-        with mailbox._connect(db) as conn:
-            conn.execute("UPDATE agent_sessions SET host_pid = 456, host_key = 'new'")
-            conn.commit()
+        sql(db, "UPDATE agent_sessions SET host_pid = 456, host_key = 'new'")
         return procid.DEAD
 
     monkeypatch.setattr(sessions, "_state", probe_and_replace)
@@ -131,26 +134,20 @@ def test_prune_preserves_replaced_host_identity(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("listing", [False, True])
-def test_lost_resolution_only_updates_probed_identity(tmp_path, monkeypatch, listing):
-    db = tmp_path / "mb.db"
+def test_lost_resolution_only_updates_probed_identity(monkeypatch, listing, db):
     job_id = create(db)
 
     def probe_and_replace(pid, key):
-        with mailbox._connect(db) as conn:
-            conn.execute(
-                "UPDATE jobs SET owner_key = 'replacement' WHERE job_id = ?", (job_id,)
-            )
-            conn.commit()
+        sql(db, "UPDATE jobs SET owner_key = 'replacement' WHERE job_id = ?", (job_id,))
         return procid.DEAD
 
     monkeypatch.setattr(jobs, "instance_state", probe_and_replace)
-    row = jobs.listing(db_path=db)[0] if listing else jobs.get(job_id, db_path=db)
+    row = jobs.listing_with_counts(db_path=db)[0][0] if listing else jobs.get(job_id, db_path=db)
     assert row["state"] == jobs.QUEUED
     assert row["owner_key"] == "replacement"
 
 
-def test_legacy_refresh_keeps_host_binding(tmp_path):
-    db = tmp_path / "mb.db"
+def test_legacy_refresh_keeps_host_binding(db):
     pid, key = os.getpid(), procid.process_key(os.getpid())
     sessions.register(
         agent="codex", lane="codex:role", host_pid=pid, host_key=key, db_path=db
@@ -162,9 +159,8 @@ def test_legacy_refresh_keeps_host_binding(tmp_path):
 
 @pytest.mark.parametrize("known_at_creation", [True, False])
 def test_verified_owner_token_survives_later_probe_failure(
-    tmp_path, monkeypatch, known_at_creation
+    monkeypatch, known_at_creation, db
 ):
-    db = tmp_path / "mb.db"
     key = procid.process_key(os.getpid())
     monkeypatch.setattr(
         procid, "process_key", lambda pid: key if known_at_creation else None
@@ -179,10 +175,7 @@ def test_verified_owner_token_survives_later_probe_failure(
         assert jobs.mark_running(job_id, db_path=db)
     assert jobs.set_child_pid(job_id, 123, started_key="child", db_path=db)
     assert jobs.finish(job_id, result={"ok": True, "reply": "preserved"}, db_path=db)
-    with mailbox._connect(db) as conn:
-        row = conn.execute(
-            "SELECT state, owner_key FROM jobs WHERE job_id = ?", (job_id,)
-        ).fetchone()
+    row = sql(db, "SELECT state, owner_key FROM jobs WHERE job_id = ?", (job_id,))[0]
     assert row["state"] == jobs.COMPLETED and row["owner_key"] == key
     assert len(mailbox.inbox("claude:role", auto_ack=False, db_path=db)[0]) == 1
 
@@ -196,9 +189,8 @@ def test_cached_identity_changes_with_process_pid(monkeypatch):
 
 
 def test_session_refresh_retains_verified_identity_during_probe_failure(
-    tmp_path, monkeypatch
+    monkeypatch, db
 ):
-    db = tmp_path / "mb.db"
     key = procid.process_key(os.getpid())
     sessions.register(agent="codex", lane="codex:role", db_path=db)
     monkeypatch.setattr(procid, "process_key", lambda pid: None)
@@ -211,35 +203,18 @@ def test_session_refresh_retains_verified_identity_during_probe_failure(
         )
 
 
-def test_registration_retains_captured_host_after_reparenting(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+def test_registration_retains_captured_host_after_reparenting(monkeypatch, own_store):
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "role")
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(adapters.os, "getppid", lambda: 10001)
-    monkeypatch.setattr(
-        procid,
-        "image_name",
-        lambda pid: {10001: "wrapper", 10002: "codex.exe"}.get(pid),
-    )
-    monkeypatch.setattr(
-        procid,
-        "parent_pid_of",
-        lambda pid: 10001 if pid == os.getpid() else (10002 if pid == 10001 else None),
-    )
-    monkeypatch.setattr(procid, "identity_token", lambda pid, key: "token")
-    monkeypatch.setattr(procid, "process_key", lambda pid: f"key-{pid}")
-    monkeypatch.setattr(sessions, "instance_state", lambda *args: procid.ALIVE)
-    monkeypatch.setattr(procid, "_pid_state", lambda pid: procid.ALIVE)
-    assert adapters.host_identity() == {"host_pid": 10002, "host_key": "key-10002"}
+    key = _process_table(monkeypatch, [("wrapper", 10001), ("codex.exe", 10002)]).keys[10002]
+    assert adapters.host_identity() == {"host_pid": 10002, "host_key": key}
     monkeypatch.setattr(adapters.os, "getppid", lambda: 10003)
     server._announce_self()
     row = sessions.live()[0]
-    assert row["host_pid"] == 10002 and row["host_key"] == "key-10002"
+    assert row["host_pid"] == 10002 and row["host_key"] == key
 
 
-def test_anchor_retains_verified_host_token_after_probe_failure(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_anchor_retains_verified_host_token_after_probe_failure(monkeypatch, db):
     real_probe = procid.process_key
     host_pid = 10001
     probes = []
@@ -275,31 +250,13 @@ def test_anchor_retains_verified_host_token_after_probe_failure(tmp_path, monkey
 
 
 @pytest.mark.parametrize("later_parent", [None, 99999])
-def test_host_selection_never_rewalks_wrappers(tmp_path, monkeypatch, later_parent):
-    db = tmp_path / "mb.db"
-    walks = []
-
-    def parent_of(pid):
-        walks.append(pid)
-        if pid == 10001:
-            return 10002
-        return None
-
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(adapters.os, "getppid", lambda: 10001)
-    monkeypatch.setattr(procid, "parent_pid_of", parent_of)
-    monkeypatch.setattr(
-        procid,
-        "image_name",
-        lambda pid: {10001: "wrapper", 10002: "codex.exe"}.get(pid),
-    )
-    monkeypatch.setattr(procid, "process_key", lambda pid: f"key-{pid}")
-    monkeypatch.setattr(procid, "_pid_state", lambda pid: procid.ALIVE)
+def test_host_selection_never_rewalks_wrappers(monkeypatch, later_parent, db):
+    table = _process_table(monkeypatch, [("wrapper", 10001), ("codex.exe", 10002)])
     captured = procid.ancestry_snapshot(10001, depth=3)
     monkeypatch.setattr(procid, "ancestry_snapshot", lambda *args, **kwargs: captured)
-    monkeypatch.setattr(procid, "parent_pid_of", lambda pid: later_parent)
+    table.parents = dict.fromkeys(table.parents, later_parent)
     host = adapters.host_identity()
-    assert host == {"host_pid": 10002, "host_key": "key-10002"}
+    assert host == {"host_pid": 10002, "host_key": table.keys[10002]}
     assert sessions.register(agent="codex", lane="codex:role", db_path=db, **host)["ok"]
     # The wrapper can exit while the actual agent host remains alive.
     monkeypatch.setattr(
@@ -322,14 +279,8 @@ def test_ancestry_stops_when_a_process_changes_during_capture(monkeypatch):
 
 
 def test_missing_host_name_retains_captured_identity(monkeypatch):
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(adapters.os, "getppid", lambda: 10001)
-    monkeypatch.setattr(procid, "process_key", lambda pid: "host")
-    monkeypatch.setattr(procid, "image_name", lambda pid: None)
-    monkeypatch.setattr(
-        procid, "parent_pid_of", lambda pid: 10001 if pid == os.getpid() else None
-    )
-    assert adapters.host_identity() == {"host_pid": 10001, "host_key": "host"}
+    keys = _process_table(monkeypatch, [(None, 10001)]).keys
+    assert adapters.host_identity() == {"host_pid": 10001, "host_key": keys[10001]}
 
 
 def test_known_host_survives_an_unverifiable_wrapper(monkeypatch):
@@ -376,36 +327,20 @@ def test_ancestry_rejects_a_parent_born_after_its_child(
     monkeypatch, child_key, parent_key
 ):
     # Windows can keep reporting an exited parent's old PID even after reuse.
-    monkeypatch.setattr(
-        procid,
-        "parent_pid_of",
-        lambda pid: 10001 if pid == os.getpid() else (10002 if pid == 10001 else None),
+    _process_table(
+        monkeypatch,
+        [("wrapper", 10001), ("codex.exe", 10002)],
+        keys={10001: child_key, 10002: parent_key},
     )
-    monkeypatch.setattr(
-        procid, "image_name", lambda pid: "wrapper" if pid == 10001 else "codex.exe"
-    )
-    monkeypatch.setattr(
-        procid, "process_key", lambda pid: child_key if pid == 10001 else parent_key
-    )
-    monkeypatch.setattr(procid, "_pid_state", lambda pid: procid.ALIVE)
     assert procid.ancestry_snapshot(10001) == [
         procid.Ancestor(10001, "wrapper", child_key)
     ]
 
 
 def test_anchor_rejects_a_reused_initial_parent_pid(monkeypatch):
-    child = os.getpid()
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(adapters.os, "getppid", lambda: 10002)
-    monkeypatch.setattr(procid, "current_identity", lambda: (child, "100"))
-    monkeypatch.setattr(
-        procid, "parent_pid_of", lambda pid: 10002 if pid == child else None
+    _process_table(
+        monkeypatch, [("codex.exe", 10002)], keys={os.getpid(): "100", 10002: "200"}
     )
-    monkeypatch.setattr(procid, "image_name", lambda pid: "codex.exe")
-    monkeypatch.setattr(
-        procid, "process_key", lambda pid: "100" if pid == child else "200"
-    )
-    monkeypatch.setattr(procid, "_pid_state", lambda pid: procid.ALIVE)
     assert adapters.host_identity() == {"host_pid": None, "host_key": None}
     assert adapters.parent_agent() is None
     assert adapters.parent_lane_suffix() == ""
@@ -415,27 +350,17 @@ def test_anchor_rejects_a_reused_initial_parent_pid(monkeypatch):
 def test_unknown_wrapper_retains_verified_descendant_creation_bound(
     monkeypatch, host_key, expected_agent
 ):
-    child = os.getpid()
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(adapters.os, "getppid", lambda: 10001)
-    monkeypatch.setattr(procid, "current_identity", lambda: (child, "100"))
-    monkeypatch.setattr(
-        procid, "parent_pid_of", lambda pid: {child: 10001, 10001: 10002}.get(pid)
+    _process_table(
+        monkeypatch,
+        [("wrapper", 10001), ("codex.exe", 10002)],
+        keys={os.getpid(): "100", 10001: None, 10002: host_key},
     )
-    monkeypatch.setattr(
-        procid, "image_name", lambda pid: "wrapper" if pid == 10001 else "codex.exe"
-    )
-    monkeypatch.setattr(
-        procid, "process_key", lambda pid: {child: "100", 10002: host_key}.get(pid)
-    )
-    monkeypatch.setattr(procid, "_pid_state", lambda pid: procid.ALIVE)
     assert adapters.parent_agent() == expected_agent
     expected_pid = 10002 if expected_agent else 10001
     assert adapters.host_identity()["host_pid"] == expected_pid
 
 
-def test_unverified_host_remains_unknown_until_confirmed_dead(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_unverified_host_remains_unknown_until_confirmed_dead(monkeypatch, db):
     host_pid = os.getpid() + 10000
     state = [procid.ALIVE]
     monkeypatch.setattr(
@@ -479,14 +404,12 @@ def test_additive_identity_migration_keeps_old_writers_compatible(tmp_path):
     assert jobs.get("old", db_path=db)["owner_key"] is None
     assert jobs.mark_running("old", db_path=db)
     assert jobs.get("old", db_path=db)["owner_key"] == procid.process_key(os.getpid())
-    with sqlite3.connect(db) as conn:
-        # An already running older revision can still insert using its old column list.
-        conn.execute(
-            "INSERT INTO agent_sessions(pid,lane,agent,process_key,started_at,last_seen,claimed_at) "
-            "VALUES(?,'codex:legacy','codex',?,'t','t','t')",
-            (os.getpid(), procid.process_key(os.getpid())),
-        )
-        conn.commit()
+    sql(
+        db,
+        "INSERT INTO agent_sessions(pid,lane,agent,process_key,started_at,last_seen,claimed_at) "
+        "VALUES(?,'codex:legacy','codex',?,'t','t','t')",
+        (os.getpid(), procid.process_key(os.getpid())),
+    )
     target = watch.Target(
         db, "codex", owner_pid=os.getpid(), owner_key=procid.process_key(os.getpid())
     )
@@ -519,16 +442,28 @@ def _without(column):
     return schema
 
 
+def _tables():
+    raw = sqlite3.connect(":memory:")
+    raw.executescript(mailbox._SCHEMA)
+    names = raw.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    raw.close()
+    return [name for (name,) in names]
+
+
 @pytest.mark.parametrize(
     "table, schema",
     [
         *((t, _without(c)) for t, columns in mailbox._ADDED_COLUMNS.items() for c in columns),
-        ("agent_sessions", mailbox._SCHEMA + "DROP TABLE agent_sessions;"),
+        *((t, mailbox._SCHEMA + f"DROP TABLE {t};") for t in _tables() if t != "messages"),
     ],
-    ids=[*(c for columns in mailbox._ADDED_COLUMNS.values() for c in columns), "no-table"],
+    ids=[
+        *(c for columns in mailbox._ADDED_COLUMNS.values() for c in columns),
+        *(f"no-{t}" for t in _tables() if t != "messages"),
+    ],
 )
-def test_one_connection_restores_whatever_a_rebuild_left_out(tmp_path, table, schema):
-    db = tmp_path / "mb.db"
+def test_one_connection_restores_whatever_a_rebuild_left_out(table, schema, db):
     mailbox.send("a", "b", "c", db_path=db)
     _rebuilt_by_an_older_revision(db, schema)
 
@@ -536,11 +471,10 @@ def test_one_connection_restores_whatever_a_rebuild_left_out(tmp_path, table, sc
     raw = sqlite3.connect(db)
     present = {row[1] for row in raw.execute(f"PRAGMA table_info({table})")}
     raw.close()
-    assert set(mailbox._ADDED_COLUMNS[table]) <= present
+    assert present and set(mailbox._ADDED_COLUMNS.get(table, ())) <= present
 
 
-def test_a_cached_process_survives_an_older_revisions_rebuild(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_cached_process_survives_an_older_revisions_rebuild(db):
     assert sessions.register(agent="codex", lane="codex:one", db_path=db)["ok"]
     _rebuilt_by_an_older_revision(db)
 
@@ -552,33 +486,13 @@ def test_a_cached_process_survives_an_older_revisions_rebuild(tmp_path):
     assert jobs.get(create(db), db_path=db)["owner_key"] == procid.process_key(os.getpid())
 
 
-def test_a_store_initialization_cannot_repair_fails_where_it_is_opened(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_a_store_initialization_cannot_repair_fails_where_it_is_opened(monkeypatch, db):
     mailbox.send("a", "b", "c", db_path=db)
     _rebuilt_by_an_older_revision(db)
     monkeypatch.setattr(mailbox, "_add_missing_columns", lambda conn: None)
 
-    with pytest.raises(sqlite3.OperationalError, match="still lacks a column"):
+    with pytest.raises(sqlite3.OperationalError, match="still lacks what it needs"):
         mailbox.send("a", "b", "c", db_path=db)
-
-
-def _process_table(monkeypatch, chain):
-    """This process under ``chain``, (image, pid) pairs from its parent upward,
-    walked by the real ``ancestry_snapshot``. Each ancestor is older than the
-    one below it, as a real chain is."""
-    me = os.getpid()
-    pids = [me] + [pid for _, pid in chain]
-    parents = dict(zip(pids, pids[1:]))
-    images = dict((pid, image) for image, pid in chain)
-    keys = {pid: f"1:{100000 - pid}" for pid in pids[1:]} | {me: "2:0"}
-    monkeypatch.setattr(adapters, "_session_anchor", [])
-    monkeypatch.setattr(adapters.os, "getppid", lambda: pids[1])
-    monkeypatch.setattr(procid, "current_identity", lambda: (me, keys[me]))
-    monkeypatch.setattr(procid, "parent_pid_of", parents.get)
-    monkeypatch.setattr(procid, "image_name", images.get)
-    monkeypatch.setattr(procid, "process_key", keys.get)
-    monkeypatch.setattr(procid, "_pid_state", lambda pid: procid.ALIVE)
-    return keys
 
 
 def test_the_console_script_launcher_is_not_the_session(monkeypatch):
@@ -589,7 +503,7 @@ def test_the_console_script_launcher_is_not_the_session(monkeypatch):
     keys = _process_table(
         monkeypatch,
         [("hardline-mcp.exe", 10001), ("claude.exe", 10002), ("pwsh.exe", 10003)],
-    )
+    ).keys
     assert adapters.parent_agent() == "claude"
     assert adapters.host_identity() == {"host_pid": 10002, "host_key": keys[10002]}
     # The address still names this server's own launcher, as it did.
@@ -610,9 +524,9 @@ def test_codex_threads_under_one_daemon_share_a_host_not_a_lane(monkeypatch):
 
 
 def test_a_hardline_an_agent_child_starts_is_still_nested(monkeypatch):
-    """Two launchers and the outer server sit between a nested hardline and the
-    agent child that started it from its shell: the walk must reach the outer
-    launcher."""
+    """Two launchers, the outer server and its front sit between a nested
+    hardline and the agent child that started it from its shell: the walk must
+    reach the outer launcher."""
     _process_table(
         monkeypatch,
         [
@@ -620,13 +534,25 @@ def test_a_hardline_an_agent_child_starts_is_still_nested(monkeypatch):
             ("pwsh.exe", 10002),
             ("codex.exe", 10003),
             ("python.exe", 10004),
-            ("hardline-mcp.exe", 10005),
-            ("claude.exe", 10006),
+            ("python.exe", 10005),
+            ("hardline-mcp.exe", 10006),
+            ("claude.exe", 10007),
         ],
     )
     assert adapters.parent_agent() is None
     assert adapters.parent_lane_suffix() == ""
     assert adapters.host_identity()["host_pid"] == 10001
+
+
+def test_a_posix_hardline_under_a_fronted_server_is_nested(monkeypatch):
+    """No launcher there: the agent child, its wrapper, the outer server, and
+    the front whose name says what it is."""
+    _process_table(
+        monkeypatch,
+        [("codex", 10001), ("node", 10002), ("python3", 10003), ("hardline-mcp", 10004)],
+    )
+    assert adapters.parent_agent() is None
+    assert adapters.parent_lane_suffix() == ""
 
 
 def test_an_unrecognised_host_leaves_the_launcher_as_host(monkeypatch):

@@ -19,11 +19,11 @@ python scripts/mutate.py [case ...] [--jobs N]  # regression mutations (tests/mu
 hardline-mcp report [--db PATH]                 # read-only audit of a store (report.py)
 ```
 
-No linter or formatter is configured. CI (`.github/workflows/ci.yml`) runs three
-jobs side by side: the suite on Ubuntu + Windows + macOS, Python 3.10 and 3.14, in
-xdist workers, then an import of `hardline_mcp.server` to check that the tools
-register; the mutation catalog once; and the live sandbox tests on Linux and
-macOS. Don't run `hardline-mcp` by hand to test it. It is a stdio server and
+No linter or formatter is configured. CI (`.github/workflows/ci.yml`) runs side by
+side: the suite on Ubuntu + Windows + macOS, Python 3.10 and 3.14, in xdist
+workers, then an import of `hardline_mcp.server` to check that the tools
+register; the mutation catalog once, in four shares; and the live sandbox tests on
+Linux and macOS. Don't run `hardline-mcp` by hand to test it. It is a stdio server and
 blocks waiting for input.
 
 ## Module map
@@ -35,10 +35,21 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
   built on the same read-only snapshot idea as `report.py`. It selects metadata
   only (`length(body)`, never a body, request, result or cwd) and refuses a
   foreign Host or Origin; keep both properties when adding a panel.
-- `cli.py` picks the subcommand (serve / `watch` / `watch-codex` / `report` / `dash`) *before*
+- `bridge.py` is `hardline-mcp bridge`: a loopback HTTP front that gives each Codex
+  connection its own stdio server as a worker, because Codex recovers an HTTP
+  server and never a stdio one. The worker is told its identity (`_session_anchor`)
+  rather than deriving it. See `docs/codex-bridge.md`.
+- `front.py` is what a Claude session on a checkout starts: it keeps the agent's
+  pipes and swaps the server behind them when its branch moves and it holds
+  nothing (`server._offer_replacement`). Every record names the front
+  (`procid.serve_as`), so take this session's identity from
+  `procid.current_identity()`, never `os.getpid()`. See "A server that is
+  replaced while you work" in `docs/session-continuity.md`.
+- `cli.py` picks the subcommand (`serve` / `watch` / `watch-codex` / `report` / `dash` / `bridge`) *before*
   importing anything heavy, so the watchers never load `mcp` or `websockets`
   unless they need them.
-- `server.py` is **the only module that imports `mcp`**. Everything else is pure
+- `server.py` is **the only module that imports `mcp`**, but for `bridge.py`, which
+  imports its transports when it serves. Everything else is pure
   logic that takes an injectable `db_path`/`now_fn`, so tests can drive it
   directly. Every tool is `async def` and runs its blocking body through
   `_in_thread` (`anyio.to_thread`). A sync tool would block the event loop,
@@ -92,8 +103,10 @@ Dependencies point one way: `procid` <- `mailbox` <- `jobs`/`sessions` <-
 - `report.py` audits a store read-only (`mode=ro`, one snapshot, never
   `mailbox._connect`): which revisions the registered servers run (recorded
   in `process_revisions`, keyed by process identity), whether the legacy
-  `sessions` table still has live writers, and who acked each job notice
-  against who dispatched the job. Evidence, not verdicts: see
+  `sessions` table still has live writers, who acked each job notice
+  against who dispatched the job, records still acting on a bare pid, unread
+  mail by lane, which way each Codex wake routed its notices, and live servers
+  whose wake has stalled. Evidence, not verdicts: see
   `docs/architecture.md`, "Who acked a message".
 
 Design rationale is in `docs/architecture.md`. The tool contracts are in
@@ -108,13 +121,14 @@ Nearly every design decision here only makes sense against these three facts.
 session spawns its own server over stdio. There is no coordinator.
 
 **It is an editable install.** A process runs whatever the working tree said
-when it *spawned* — forever. So several different revisions of this code run
-against the same store simultaneously and indefinitely, and nothing restarts
-them together. A schema change is a change to a store that older code is still
+when it *spawned* — forever; only an idle Claude session's is swapped
+(`front.py`). So several different revisions of this code run against the same
+store simultaneously and indefinitely, and nothing restarts them together. A
+schema change is a change to a store that older code is still
 reading and writing.
 
-**The store is real.** It holds hundreds of live messages and a jobs table. It
-is not a scratch database.
+**The store is real.** It holds over 12,000 messages, hundreds of them unread,
+and over 2,000 jobs. It is not a scratch database.
 
 ## Three rules the code follows
 
@@ -155,6 +169,9 @@ are opt-in (`HARDLINE_LIVE_TESTS=1`, `HARDLINE_TEST_SPAWN=1`).
 `test_live_watch.py` exercises real Claude Monitor and Codex app-server wake
 with isolated mailboxes; opt in with `HARDLINE_LIVE_WATCH=1`. It requires
 `.[codex-watch]` for the Codex case and consumes plan tokens.
+`test_live_sandbox.py` checks hardline's read-only pin under Codex's own
+sandbox with dummy secrets; opt in with `HARDLINE_LIVE_SANDBOX=1`. It needs
+`codex` but no login or model turn, and CI runs it on Linux and macOS.
 
 ### Inbox signals in a Claude session
 
@@ -187,7 +204,7 @@ ceremony. **A test that passes against a deliberately broken implementation is
 not coverage, and it reads exactly like a real pass.**
 
 The method: revert the fix to the original defect, and assert the test that
-claims to cover it FAILS. The committed catalog holds over 300. In the
+claims to cover it FAILS. The committed catalog holds over 800. In the
 first 75, several rounds each produced two or three tests that survived — every
 one of them a test that looked correct and proved nothing:
 
@@ -242,8 +259,10 @@ restarting is how you find the other.
 
 **Tests always start with an isolated mailbox.** `tests/conftest.py` replaces
 `HARDLINE_DB` before collection and retains a temporary fallback until workers
-stop. Use `monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))` for a
-test-specific store; never restore an operator path inside a test.
+stop. For a store of its own a test takes the fixture `db` and passes it as
+`db_path`, or `own_store`, which also makes it the default. They are two so that a
+`db_path` lost on the way still reads the wrong store. Never restore an operator
+path inside a test.
 
 **Never reshape a table in place here.** Inspecting a table and then dropping it
 is two statements with no transaction between them, and under this deployment
@@ -251,8 +270,9 @@ another process can build the correct table in that window and have it
 destroyed. Give the new shape a new table name and let the old one rot. That is
 why the session table is `agent_sessions`. A nullable column may be added
 instead, through `mailbox._ADDED_COLUMNS` only: initialization adds it, and
-`_connect` checks for it on every connection, because a store an older revision
-rebuilt lacks it while this process's initialization is cached (#67). Only
+`_connect` checks every connection for it, as for every table, because a store
+an older revision rebuilt lacks it while this process's initialization is cached
+(#67). So no caller creates a table or expects one to be missing. Only
 for a table that every running revision writes with named columns: an older
 positional `INSERT ... VALUES (?, ?, ...)` fails in every server still running
 it the moment a column is added. `push_delivery`, `lane_hints` and
@@ -265,7 +285,9 @@ Python's legacy isolation opens a transaction only on DML, so a bare `with
 conn:` leaves the SELECT outside it and two pollers both return the same batch.
 `BEGIN DEFERRED` is not enough under WAL. But look *before* reserving the
 writer: taking it to discover there is nothing to do serializes every idle poll
-against every real writer.
+against every real writer. The wake polls share one kept read-only connection
+(`mailbox._read_kept`), so on Windows a store cannot be deleted or replaced while
+any server runs.
 
 **Shell.** No heredocs — quoting breaks. Use `git commit -F <file>`, and write
 files with the Write tool rather than `echo >` or `python -c`.

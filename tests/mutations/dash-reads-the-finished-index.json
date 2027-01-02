@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "CREATE INDEX IF NOT EXISTS jobs_finished_idx ON jobs (finished_at);\n",
+  "after": "",
+  "tests": [
+    "tests/test_dash.py::test_no_refresh_walks_the_mail_or_the_jobs"
+  ]
+}

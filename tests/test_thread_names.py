@@ -6,8 +6,6 @@ successor. A live foreign process is a real child.
 """
 
 import sqlite3
-import subprocess
-import sys
 import threading
 from contextlib import closing
 from types import SimpleNamespace
@@ -21,17 +19,10 @@ GONE = 0x7FFFFFFE  # well-formed and reliably absent: a dead previous server
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
-def store(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+def store(own_store, monkeypatch):
     monkeypatch.setenv("HARDLINE_AGENT", "codex")
-    mailbox.send("x", "nobody", "creates the store", db_path=db)
-    return db
+    mailbox.send("x", "nobody", "creates the store", db_path=own_store)
+    return own_store
 
 
 @pytest.fixture
@@ -45,14 +36,10 @@ def wake(store):
 
 
 @pytest.fixture
-def live():
-    """A live foreign process: (pid, key)."""
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
-    )
-    yield proc.pid, procid.process_key(proc.pid)
-    proc.kill()
-    proc.wait()
+def elsewhere(wake, store, live):
+    """Another live server of this thread holds its address, so this one still
+    answers to its launcher's lane."""
+    sessions.register(agent="codex", lane=f"codex:{THREAD}", pid=live[0], db_path=store)
 
 
 def ctx_of(data):
@@ -69,7 +56,6 @@ def ctx(thread=THREAD, source="user"):
 
 def bind(db, lane, seq, *, pid=GONE, key="gone", thread=THREAD):
     with closing(sqlite3.connect(db)) as raw, raw:
-        bindings.ensure(raw)
         raw.execute(
             "INSERT OR REPLACE INTO thread_names (lane, thread, seq, pid, process_key, bound_at)"
             " VALUES (?, ?, ?, ?, ?, 't')",
@@ -79,10 +65,7 @@ def bind(db, lane, seq, *, pid=GONE, key="gone", thread=THREAD):
 
 def rows(db) -> dict:
     with closing(sqlite3.connect(db)) as raw:
-        try:
-            got = raw.execute("SELECT lane, thread, seq, pid, process_key FROM thread_names")
-        except sqlite3.OperationalError:
-            return {}
+        got = raw.execute("SELECT lane, thread, seq, pid, process_key FROM thread_names")
         return {r[0]: r[1:] for r in got}
 
 
@@ -125,6 +108,12 @@ def test_an_automatic_grant_leaves_a_binding_alone(wake, store, monkeypatch):
     monkeypatch.setenv("HARDLINE_AGENT_LABEL", "pinned")
     server._announce_self("codex")
     assert rows(store).get("codex:pinned") == (OTHER, 3, GONE, "gone")
+
+
+def test_a_server_of_another_agent_adopts_no_thread(wake, store, monkeypatch):
+    monkeypatch.setenv("HARDLINE_AGENT", "claude")
+    server._announce_self()
+    assert THREAD not in adapters.held_lanes()
 
 
 def test_bindings_survive_their_process_leaving_the_registry(store):
@@ -262,7 +251,7 @@ def _candidate(lane, seq, pid=GONE, key="gone"):
 def _restore(candidates, store, free=8):
     return sessions.restore(
         THREAD, candidates, agent="codex", free=free,
-        plan=lambda new, order: list(new), attribution=lambda t: t, db_path=store,
+        plan=lambda new, order: list(new), db_path=store,
     )
 
 
@@ -280,28 +269,11 @@ def test_the_write_phase_rechecks_the_ownership_rule(store, live):
     assert got["accepted"] == [] and got["outcomes"]["codex:a"][0] == "blocked"
 
 
-def test_a_stopped_wake_restores_nothing(wake, store):
+def test_a_second_threads_call_does_not_stop_restoration(wake, store):
     bind(store, "codex:a", 1)
-    wake.observe({"_meta": meta(thread=OTHER)})  # a second top-level thread
+    assert wake.observe({"_meta": meta(thread=OTHER)}), "another top-level thread was let in"
     server._restore_pending()
-    assert adapters.claimed_lanes() == ()
-    assert server._restoration["policy"].startswith("stopped")
-
-
-def test_a_stop_between_survey_and_write_commits_nothing(wake, store, monkeypatch):
-    bind(store, "codex:a", 1)
-    survey = sessions.survey
-
-    def then_stop(*a, **k):
-        found = survey(*a, **k)
-        wake.stopped = True
-        return found
-
-    monkeypatch.setattr(sessions, "survey", then_stop)
-    server._restore_pending()
-    assert adapters.claimed_lanes() == ()
-    assert rows(store)["codex:a"][2:] == (GONE, "gone")
-    assert not sessions.holders("codex:a", db_path=store)
+    assert adapters.claimed_lanes() == ("a",)
 
 
 def test_a_changed_candidate_is_skipped_and_the_next_one_restored(wake, store, monkeypatch):
@@ -408,7 +380,7 @@ def test_a_candidate_refused_after_its_writes_is_rolled_back_alone(wake, store):
 
 
 def test_a_dispatch_racing_a_claim_never_goes_to_the_lane_the_claim_replaces(
-    wake, store, monkeypatch
+    elsewhere, store, monkeypatch
 ):
     """The claim is durable but not yet published when the dispatch chooses
     its recipient: the dispatch is refused, not sent to the lane being left."""
@@ -517,13 +489,6 @@ def test_a_dead_launching_host_restores_nothing(wake, store, monkeypatch):
     server._restore_pending()
     assert adapters.claimed_lanes() == ()
     assert server._restoration["policy"] == "launching host exited"
-
-
-def test_a_store_without_the_table_says_so(wake, store):
-    with closing(sqlite3.connect(store)) as raw, raw:
-        raw.execute("DROP TABLE IF EXISTS thread_names")
-    server._restore_pending()
-    assert server._restoration["policy"] == "no binding table"
 
 
 class _WatchedLock:
@@ -668,12 +633,20 @@ def test_the_first_poll_after_the_pin_restores(store):
     assert w._last_fulfil is None
 
 
-def test_restoration_runs_on_no_tool_path():
+@pytest.mark.anyio
+async def test_restoration_runs_on_no_tool_path(elsewhere, store, live, monkeypatch):
     """Tools read what restoration published; only the wake's poll restores."""
-    import inspect
-
-    for tool in ("inbox", "list_agents", "register_session", "_admit_async", "_register_locked"):
-        assert "_restore_pending" not in inspect.getsource(getattr(server, tool)), tool
+    sessions.register(agent="codex", lane="codex:a", pid=live[0], db_path=store)
+    bind(store, "codex:a", 1, pid=live[0], key=live[1])
+    ran = []
+    monkeypatch.setattr(server, "_restore_pending", lambda *a: ran.append(a))
+    await server.inbox(agent="codex")
+    await server.list_agents()
+    assert _admit()["accepted"] is False
+    waiting = await server.register_session(label="a", wait=True, ctx=ctx())
+    assert waiting["status"] == "pending", waiting
+    assert (await server.register_session(label="role", ctx=ctx()))["ok"]
+    assert ran == []
 
 
 # ── async admission ──────────────────────────────────────────────────────────
@@ -703,7 +676,7 @@ def test_a_thread_without_names_dispatches_with_a_note(wake, store):
 
 
 @pytest.mark.anyio
-async def test_a_held_claim_dispatches_despite_an_unheld_name(wake, store, live):
+async def test_a_held_claim_dispatches_despite_an_unheld_name(elsewhere, store, live):
     bind(store, "codex:a", 1, pid=live[0], key=live[1])
     assert (await server.register_session(label="mine", ctx=ctx()))["ok"]
     got = _admit()
@@ -880,32 +853,23 @@ def desktop(thread=THREAD, session=None, **turn):
         (desktop(thread_source="subagent"), None),
         (desktop(thread_source=""), None),
         (desktop(session_id=None), None),
-        ({"threadId": THREAD, "x-codex-turn-metadata": {"thread_id": THREAD}}, None),
     ],
-    ids=[
-        "desktop", "null-source", "fork", "child", "parent", "subagent", "empty-source",
-        "null-session", "no-session",
-    ],
+    ids=["desktop", "null-source", "fork", "child", "parent", "subagent", "empty-source", "no-session"],
 )
 def test_a_thread_without_a_source_is_top_level_only_as_its_own_root(data, expected):
     assert codex_queue.thread_of(data) == expected
 
 
-def test_a_desktop_thread_pins_and_a_second_one_stops_the_wake():
+def test_a_desktop_thread_pins_and_only_a_second_one_is_refused():
     w = codex_queue.CodexWake(queue=lambda thread, text: {"ok": True})
-    w.observe({"_meta": desktop(session=OTHER)})  # a child calls first
-    w.observe({"_meta": desktop(parent_thread_id=OTHER)})
-    assert w.pinned() is None
-    w.observe({"_meta": desktop(turn_id=TURN)})
-    assert w.pinned() == THREAD and w.attribution(THREAD) == THREAD
+    assert w.observe({"_meta": desktop(session=OTHER)}) is None  # a child calls first
+    assert w.observe({"_meta": desktop(parent_thread_id=OTHER)}) is None
+    assert w.pinned() is None and w.thread() == THREAD, "it has an address, and no wake"
+    assert w.observe({"_meta": desktop(turn_id=TURN)}) is None
+    assert w.pinned() == THREAD
     assert w.turn == TURN  # the turn a notice is steered into
-    w.observe({"_meta": desktop(thread=OTHER, session=THREAD)})  # its child
-    w.observe({"_meta": desktop(thread=OTHER, parent_thread_id=THREAD)})
-    assert w.stopped is False
-    w.observe({"_meta": desktop(thread=OTHER)})
-    assert w.stopped is True and w.attribution(THREAD) is None
-
-
-def test_a_subagent_call_does_not_stop_the_wake(wake):
-    wake.observe({"_meta": meta(thread=OTHER, source="subagent")})
-    assert wake.stopped is False and wake.attribution(THREAD) == THREAD
+    assert w.observe({"_meta": desktop(thread=OTHER, session=THREAD)}) is None  # its child
+    assert w.observe({"_meta": desktop(thread=OTHER, parent_thread_id=THREAD)}) is None
+    refused = w.observe({"_meta": desktop(thread=OTHER)}) or ""
+    assert THREAD in refused and OTHER in refused
+    assert w.pinned() == w.thread() == THREAD and w.turn == TURN

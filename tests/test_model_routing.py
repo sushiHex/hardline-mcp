@@ -6,18 +6,12 @@ that Fable is a Claude model. ``model_hint`` says so from the name alone, and
 ``list_models`` lists what each tool takes.
 """
 
-from concurrent.futures import Future
 import json
 
 import pytest
 
 from hardline_mcp import adapters, server
-
-
-def _immediate_submit(fn, *args, **kwargs):
-    future = Future()
-    future.set_result(fn(*args, **kwargs))
-    return future
+from test_server import async_store  # noqa: F401 - fixture
 
 
 def _catalog(*entries):
@@ -27,12 +21,6 @@ def _catalog(*entries):
         for e in entries
     ]
     return {"ok": True, "reply": json.dumps({"models": models})}
-
-
-@pytest.fixture
-def store(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
 
 
 @pytest.mark.parametrize("name", ["fable", "Opus", "sonnet[1m]", "claude-fable-5-1"])
@@ -95,7 +83,7 @@ async def test_a_sync_call_carries_the_hint_whatever_the_outcome(
 @pytest.mark.anyio
 @pytest.mark.parametrize("agent, name, points_at", WRONG_TOOL)
 async def test_an_async_job_carries_the_hint_wherever_it_is_read(
-    monkeypatch, store, agent, name, points_at
+    monkeypatch, async_store, agent, name, points_at
 ):
     monkeypatch.setattr(server.adapters, "_run_cmd", lambda argv, **k: _catalog("gpt-6-sol"))
     _answer(monkeypatch, agent, ANSWERS[0])
@@ -113,7 +101,7 @@ async def test_an_async_job_carries_the_hint_wherever_it_is_read(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("agent, name, points_at", WRONG_TOOL)
-async def test_a_refusal_carries_the_hint(monkeypatch, store, agent, name, points_at):
+async def test_a_refusal_carries_the_hint(monkeypatch, async_store, agent, name, points_at):
     refused = await getattr(server, f"ask_{agent}_async")(
         prompt="   ", from_agent="hermes", model=name
     )
@@ -132,7 +120,7 @@ async def test_a_refusal_carries_the_hint(monkeypatch, store, agent, name, point
 
 
 @pytest.mark.anyio
-async def test_the_hint_reads_the_callers_spelling_not_the_expansion(monkeypatch, store):
+async def test_the_hint_reads_the_callers_spelling_not_the_expansion(monkeypatch, async_store):
     # A custom Codex catalog with an "opus" family expands the name; the caller
     # still wrote a Claude alias, and is told so.
     monkeypatch.setattr(server.adapters, "_run_cmd", lambda argv, **k: _catalog("gpt-6-opus"))

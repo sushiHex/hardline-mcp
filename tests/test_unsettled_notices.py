@@ -12,28 +12,15 @@ import anyio
 import pytest
 
 from hardline_mcp import announce, claude_inbox, delivery, mailbox, server
-from test_claude_inbox import INBOX, Posts, claude, store  # noqa: F401 - fixture
-from test_claude_inbox import nonce_of as inbox_nonce
 from test_channel import LANE
+from test_claude_inbox import INBOX, Posts, claude, store  # noqa: F401 - fixture
 from test_codex_queue import Queue, _armed, call, codex, lane, nonce_of  # noqa: F401 - fixture
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-class Clock:
-    def __init__(self):
-        self.t = 1000.0
-
-    def __call__(self):
-        return self.t
+from test_mailbox import Clock
 
 
 def _wake(monkeypatch):
     wake = _armed(monkeypatch, [{"id": 1, "recipient": "codex:a"}], ["codex:a"])
-    wake.monotonic = Clock()
+    wake.monotonic = Clock(1000.0)
     return wake
 
 
@@ -45,12 +32,12 @@ def test_an_unsettled_notice_is_due_again_with_its_own_receipt(monkeypatch):
     address, nonce, ids = wake.poll()
     assert ids == {1}
     wake.unsettled(nonce, "codex queue failed")
-    wake.monotonic.t += announce.RETRY_S - 1
+    wake.monotonic.now += announce.RETRY_S - 1
     assert wake.poll() is None, "not before its wait"
-    wake.monotonic.t += 1
+    wake.monotonic.now += 1
     assert wake.poll() == (address, nonce, None), "the same notice: its mail is already announced"
     assert wake.poll() is None, "one attempt at a time; its outcome reschedules"
-    wake.monotonic.t += announce.MAX_RETRY_S
+    wake.monotonic.now += announce.MAX_RETRY_S
     assert wake.poll() is None, "an attempt that did not fail is not sent again"
 
 
@@ -60,7 +47,7 @@ def test_the_wait_doubles_to_its_cap(monkeypatch):
     waits = []
     for _ in range(6):
         wake.unsettled(nonce, "x")
-        waits.append(wake._retry_at - wake.monotonic.t)
+        waits.append(wake._retry_at - wake.monotonic.now)
     assert waits == [300, 600, 1200, 2400, 3600, 3600]
 
 
@@ -70,7 +57,7 @@ def test_a_receipt_settles_it_even_when_it_lands_before_the_failure(monkeypatch)
     _, nonce, _ = wake.poll()
     assert wake.accept_receipt(nonce)
     wake.unsettled(nonce, "late failure")
-    wake.monotonic.t += announce.MAX_RETRY_S
+    wake.monotonic.now += announce.MAX_RETRY_S
     assert wake.poll() is None and wake._retry_at is None
 
 
@@ -78,7 +65,7 @@ def test_a_receipt_after_a_resend_settles_it(monkeypatch):
     wake = _wake(monkeypatch)
     _, nonce, _ = wake.poll()
     wake.unsettled(nonce, "x")
-    wake.monotonic.t += announce.RETRY_S
+    wake.monotonic.now += announce.RETRY_S
     assert wake.poll()[1] == nonce
     assert wake.accept_receipt(nonce), "either copy's receipt is the notice's"
     assert wake.outstanding is None and wake._failures == 0
@@ -95,29 +82,20 @@ def test_a_receipt_clears_a_pending_resend(monkeypatch):
     monkeypatch.setattr(announce.channel, "unread", lambda owned, after=0: (rows, 0))
     _, second, ids = wake.poll()
     assert ids == {2} and second != first
-    wake.monotonic.t += announce.MAX_RETRY_S
+    wake.monotonic.now += announce.MAX_RETRY_S
     assert wake.poll() is None, "a completed notice was resent on its predecessor's deadline"
 
 
 def test_a_notice_for_lanes_held_before_is_resent_too(monkeypatch):
     """No new mail on a held lane, only newer mail at a name held before."""
     wake = _armed(monkeypatch, [], ["codex:a"])
-    wake.monotonic = Clock()
+    wake.monotonic = Clock(1000.0)
     monkeypatch.setattr(announce.channel, "waiting_before", lambda: {"codex:old": (9, 1)})
     address, nonce, ids = wake.poll()
     assert ids == set()
     wake.unsettled(nonce, "x")
-    wake.monotonic.t += announce.RETRY_S
+    wake.monotonic.now += announce.RETRY_S
     assert wake.poll() == (address, nonce, None)
-
-
-def test_a_stopped_wake_sends_nothing_again(monkeypatch):
-    wake = _wake(monkeypatch)
-    _, nonce, _ = wake.poll()
-    wake.unsettled(nonce, "x")
-    wake.stopped = True  # a second top-level thread: no further notices
-    wake.monotonic.t += announce.RETRY_S
-    assert wake.poll() is None
 
 
 def test_a_resend_leaves_the_push_owed_since_the_first(monkeypatch):
@@ -125,7 +103,7 @@ def test_a_resend_leaves_the_push_owed_since_the_first(monkeypatch):
     _, nonce, _ = wake.poll()
     owed = wake.facts["oldest_unreceipted_at"]
     wake.unsettled(nonce, "x")
-    wake.monotonic.t += announce.RETRY_S
+    wake.monotonic.now += announce.RETRY_S
     wake.poll()
     assert wake.facts["oldest_unreceipted_at"] == owed
     assert delivery.derive(wake.facts, owed + delivery.GRACE) == "unreceipted"
@@ -165,7 +143,7 @@ async def test_a_claude_write_that_failed_is_posted_again(store, monkeypatch):  
         _, first = await posts.wait(1)
         posts.fail = None
         _, second = await posts.wait(2)
-        assert inbox_nonce(second) == inbox_nonce(first)
+        assert nonce_of(second) == nonce_of(first)
         tg.cancel_scope.cancel()
 
 
@@ -185,7 +163,7 @@ async def test_a_resend_that_reached_nothing_leaves_the_notice_unsettled(store, 
         await posts.wait(2)
         posts.fail = None
         _, third = await posts.wait(3, timeout=10.0)
-        assert inbox_nonce(third) == inbox_nonce(first)
+        assert nonce_of(third) == nonce_of(first)
         assert wake.facts["oldest_unreceipted_at"] == owed, "the push is still owed since the first"
         assert delivery.derive(wake.facts, owed + delivery.GRACE) == "unreceipted"
         tg.cancel_scope.cancel()
@@ -202,7 +180,7 @@ async def test_a_resend_chosen_before_its_receipt_goes_out_and_settles_nothing(s
         sends.append(text)
         if len(sends) == 2:  # the resend, already chosen: its receipt arrives first
             (wake,) = [w for w in announce._installed if isinstance(w, claude_inbox.ClaudeInboxWake)]
-            assert wake.accept_receipt(inbox_nonce(text))
+            assert wake.accept_receipt(nonce_of(text))
         raise OSError("broken pipe")
 
     async with anyio.create_task_group() as tg:

@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/server.py",
-  "before": "        github=ask_kwargs[\"github\"],\n",
-  "after": "",
+  "before": "        routing=plan[\"routing\"],\n        **plan[\"ask_kwargs\"],\n    )\n",
+  "after": "        routing=plan[\"routing\"],\n        **{k: v for k, v in plan[\"ask_kwargs\"].items() if k != \"github\"},\n    )\n",
   "tests": [
     "tests/test_github_forwarding.py::test_async_claude_through_the_guard_forwards_github"
   ]

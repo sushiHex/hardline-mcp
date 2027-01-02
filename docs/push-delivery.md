@@ -20,7 +20,7 @@ Operator setup is in [inbox signals](inbox-signals.md#claude-code-channel-push).
 - **Tap.** Passes client messages through unchanged and notes `clientInfo.name` and `notifications/initialized`.
 - **Pusher.** Starts only for a `claude-code` client and writes to a clone of the write stream.
   - **Isolated.** A fault is logged and retried with backoff (up to 60 s), never allowed to cancel the task group serving the tools.
-  - **Short snapshots.** Reads use a short read-only snapshot (`mode=ro`); a store error is a fault, never an empty inbox.
+  - **Short snapshots.** Each read is one statement on a read-only connection the process keeps (`mailbox._read_kept`); a store error is a fault, never an empty inbox.
   - **No SDK internals.** No session capture, no SDK patching, and no cross-thread event loop.
 
 Declaring and pushing is harmless where unused: the host drops pushes for sessions not launched with the flag, and other clients are never pushed to.

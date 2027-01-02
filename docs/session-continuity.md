@@ -111,35 +111,41 @@ Also corrected in passing: the docs claimed acquisition needs positive evidence 
 - **Parsing `--fork-session --resume` from the host command line.** It's undocumented and per-host, and it proves ancestry, not move-versus-copy.
 - **A SessionEnd hook releasing the old lanes.** It does not fire on a move.
 
+## A Codex session's address is its thread
+
+A Codex server's own lane used to come from the process that launched it. Every reconnect or relaunch gave the session a new one, and mail sent to the old lane was read by nobody (#90). Its address is now `codex:<thread id>`, the whole id (#145). A resume keeps it, and a fork gets its own.
+
+- **From when.** Codex names the thread in each call, not at startup. A server starts on its launcher's lane, as before, and answers to the thread from its first call, before that call's tool runs, or from its first turn where the `SessionStart` hook is configured. The launcher's lane stays held beside it, so mail already on its way there is still read, unless another session of the same launcher holds that lane.
+- **A subagent** has a server and a thread id of its own, so it has its own address and every tool. Only the wake needs a top-level thread.
+- **A second top-level thread** calling through the same server is refused, for that call only. The first keeps its address, its mail and its wake.
+- **A call that names no thread is not refused.** It uses the lanes the server already has: the launcher's, if no call ever named a thread. So a field that Codex renames can cost the stable address or the wake, not the mail. Only a call that names two different threads is refused.
+- **Another live server on the same thread** keeps the address, by the ordinary ownership rule. The second one stays on its launcher's lane, its `registration_warning` names what it waits for, and it takes the address once the first has exited.
+- **What goes there.** Async results and replies to a bare `from_agent`, also in a session that claimed a name. A `HARDLINE_AGENT_LABEL` keeps its precedence.
+- **Another thread's id is not a name to claim.** A fork and a subagent read their parent's address in their own history, so `register_session` refuses one in a session whose own thread is known.
+
+Older revisions share the store. A server running one answers to its launcher's lane and never reads mail sent to its thread's address; that mail waits for the thread's next server. It can still claim a thread id as a name, and a name it claimed works as any other. Mail left at a launcher's lane whose session is gone is not moved: claim that lane to read it.
+
 ## A Codex thread's names (2026-10-16)
 
 A Codex session's names come back by themselves. Claude conversations still get advice only, as above.
 
-**Default address.** Codex Desktop threads can share a launcher and a worktree basename. The launcher and its creation token still establish liveness. The automatic mailbox uses the complete, canonical top-level thread UUID. A fork gets a different address. A resume or reconnect reuses the old address once the former holder is confirmed gone. The existing session registry also checks outstanding work. When the holder is alive or its state is unknown, the new server refuses mailbox operations and retries on subsequent calls and wake polls.
-
-A verified `session_start` hook can bind before the first turn. Otherwise the first trusted MCP tool request, including a diagnostic, binds before dispatch. Each mailbox request needs its own top-level metadata. A child, missing metadata or model-supplied arguments give no authority. A second top-level thread stops use of this connection for mailbox operations. Reconnect the threads separately. Check `list_agents().you.addressable`, `held_lanes` and `registration_warning` before addressing a server.
-
-A non-UUID `HARDLINE_AGENT_LABEL` takes precedence. A normal role can be added or released separately. The default remains in the held set and receives replies to bare-agent sends and completion notices. The shared name `codex` retains its existing shared-mail semantics for bound callers.
+**Why Codex, and why now.** A Codex session's hardline server changes with every restart or reconnect (one server per loaded thread), and its derived lane was parent-derived then, so it changed too. Its claimed names were lost every time, and Claude sessions addressing `codex:constructicon-wave` reached nobody until a human told the session to claim the name again. Its thread does not change: Codex puts the thread id in every `tools/call` `_meta`, a resume keeps it, and a fork makes a new one. So the name is bound to the thread, not to anything about the process.
 
 **The record.** `thread_names` (`bindings.py`): one row per name, holding the thread it belongs to, its place in that thread's list (`seq`), and the server that last held it there `(pid, process_key)`. Only attributed actions write it:
-- an explicit claim from a request on the wake's pinned, unstopped top-level thread, for a Codex name, by a process with an identity token, binds the name to the thread (`bound_to_thread: true`);
+- an explicit claim from a request on the wake's pinned top-level thread, for a Codex name, by a process with an identity token, binds the name to the thread (`bound_to_thread: true`);
 - any other explicit claim unbinds it (`binding_note` says why);
 - a release or a dismissal (`release_session` of a name not held) withdraws it, whoever wrote it for this thread;
 - a restoration transfers it to the restoring server.
 
-Automatic grants leave these rows alone. The thread UUID is derived from the request and needs no role record. A Codex mailbox request without trusted attribution is refused before it can change a binding.
+Automatic grants (startup, heartbeat, repair) never touch it, so a name another process merely re-acquired keeps its thread's claim; after that process exits, the thread's next server gets it back with its backlog, as a claim would. An explicit claim that cannot be attributed, including a repeated `register_session` from a subagent, does remove the binding: claim from the top-level thread to keep it.
 
-**Restoration.** The SessionStart hook can restore roles immediately. Otherwise the wake poll runs `_regain_lanes` after binding. Each pass surveys up to eight roles without the writer. A role is restorable when its writer is verifiably dead, nothing else holds the name or owes work to it, and this server has room. The transaction under `_identity_lock` rechecks attribution and validates each candidate in its own savepoint. Accepted roles are ranked and their bindings renumbered before the local claim list is adopted.
+**Restoration.** The wake's poll runs it, through `_regain_lanes`, never a tool. The first poll after the session's first hardline call surveys up to eight of the thread's bindings without the writer. A binding is restorable when its writer is verifiably DEAD, nothing else holds the name or owes work to it, and this server has room. Restorable bindings are then claimed in one transaction under `_identity_lock`. Each candidate is validated again inside its own savepoint before anything is written for it. A refused candidate costs nothing. Capacity is spent only on names that add a list entry. Then every row is reranked and the bindings renumbered to this server's order. The local claim list is adopted after the commit.
 
 Restored names form a run below the explicit claims, in durable order. The address is the last held lane, so a restart answers to the same name. More than eight names take one further fulfil per eight. `list_agents().you.restoration` reports what the last sweep found.
 
-**Async admission.** The requester must match the local agent. Admission checks the default grant under the identity lock before creating the job. An unavailable default cannot redirect a result to a role or the shared mailbox.
+**Async admission.** This is for a server that could not get its thread's address. A dispatch whose result would go to the parent-derived lane is refused, retryably, while this thread has bindings this server does not hold. A later server of the thread is not guaranteed to hold that lane, so it might never read the result. The refusal names the lanes and two ways out: claim a name, or dismiss one with `release_session`. A server with a claimed name or a reproducible lane dispatches as before. The rule reads the table at that moment, under the same lock as recipient selection and `jobs.create`; another process binding after the read is accepted as the boundary.
 
-### Codex upgrade and compatibility
-
-The earlier 0.6.2 checkout at `bf64b1a` accepted a different thread's full UUID as a Codex role when it was unheld. Such a writer can acquire a disconnected thread's mail. This revision reserves UUID labels for automatic grants and skips legacy UUID role bindings. Existing messages, role records and job destinations stay in place. An old launcher-based address can be claimed explicitly after confirming its intended owner. No ownership is inferred from a directory.
-
-Before relying on isolation, let old jobs finish and retire older writers sharing the store, or use a separate store. Check for existing UUID roles, fixed labels, unread mail and outstanding jobs at the intended addresses before switching. Resolve any collision first. Historical mail already addressed to the same string is indistinguishable by recipient alone. Upgrade the installation used by each launcher and reconnect the clients. Verify each running module path and check two distinct threads with `list_agents`. A checkout change by itself does not update installed copies or running processes. This mechanism assumes trusted local clients and does not restrict existing read-only inspection tools.
+**What it does not do.** Nothing happens before the session's first hardline call, or its first turn where the `SessionStart` hook is configured ("Pinned at the first turn" in [codex-queue-wake.md](codex-queue-wake.md)), so an idle resumed thread is not woken. Restored names reach `inbox` after the next eligible poll, not in the pinning call. Two live servers on one thread (a TUI and the desktop app) share the list, and the first eligible one wins a name. A grant by an older revision is invisible to the table. Existing names have no binding until they are claimed once on this revision. Consumption stays process-wide.
 
 **When a Codex server is replaced (researched 2026-10-20 against `rust-v0.163.0`; not all observed).** A Codex server lives as long as its loaded thread, not its client:
 - Resuming a loaded thread rejoins it, with the same MCP servers (`thread_processor.rs`, `resume_running_thread`). The exception: a resume with different settings while no other client is attached and the thread is idle cold-resumes it.
@@ -148,7 +154,9 @@ Before relying on isolation, let old jobs finish and retire older writers sharin
 
 So quitting and resuming a Codex session keeps its old hardline server, and its old code. Seen 2026-10-20: two top-level servers had run 2026-10-15's code for five days through daily use. A restored name returns when the server is replaced this way.
 
-**Embedded sessions (`--no-daemon`) are replaced at every relaunch.** Reloaded has launched every Codex tab with `--no-daemon` since 2026-10-24, so the TUI hosts its own servers and none of the above applies: each relaunch ends every top-level server and starts a new one, on the working tree's current code. On 2026-10-27 all 34 live servers had started on or after 2026-10-25. An idle resumed thread's names then wait for its first hardline call (see "Default address" above), or, with the `SessionStart` hook configured, for its first turn: the hook pins the new server and restores the names before the model is asked anything. One thing often makes that call: a notice the old server queued is durable in Codex's queue, so it starts on the resumed, idle thread, and its `inbox` call pins the new server, which then restores the names. Seen 2026-10-25T23:02Z: retro's resumed thread received the old server's notice 1 s after the new server started, and that call pinned it. Otherwise only the `SessionStart` hook mitigates it, at the first turn. Evidence of it costing anything would be `unread_mail` listing a name bound in `thread_names` with no holder past the grace; on 2026-10-27 both bound names were held, with nothing unread.
+**A server that dies mid-session is not replaced over stdio** (seen 2026-12-22). Behind [the Codex bridge](codex-bridge.md) the next call starts another, which restores the thread's names as above.
+
+**Embedded sessions (`--no-daemon`) are replaced at every relaunch.** Reloaded has launched every Codex tab with `--no-daemon` since 2026-10-24, so the TUI hosts its own servers and none of the above applies: each relaunch ends every top-level server and starts a new one, on the working tree's current code. On 2026-10-27 all 34 live servers had started on or after 2026-10-25. An idle resumed thread's names then wait for its first hardline call ("What it does not do", above), or, with the `SessionStart` hook configured, for its first turn: the hook pins the new server and restores the names before the model is asked anything. One thing often makes that call: a notice the old server queued is durable in Codex's queue, so it starts on the resumed, idle thread, and its `inbox` call pins the new server, which then restores the names. Seen 2026-10-25T23:02Z: retro's resumed thread received the old server's notice 1 s after the new server started, and that call pinned it. Otherwise only the `SessionStart` hook mitigates it, at the first turn. Evidence of it costing anything would be `unread_mail` listing a name bound in `thread_names` with no holder past the grace; on 2026-10-27 both bound names were held, with nothing unread.
 
 **Design record.** The design took nine review rounds. Two first designs were rejected: restoring from `lane_hints`, which are lossy advice; and a writer-scoped table, where a stale binding survived a takeover. Seven Fable/Astra rounds followed, recorded in `research/codex-names/`. What changed shape along the way:
 - per-request attribution, not the wake's pin;
@@ -169,7 +177,7 @@ Astra approved round 7 with seven must-fix changes, applied in the build:
 The implementation was then reviewed by both, and Astra reviewed the fixes once more. What the reviews found, and where it stands:
 - **Adoption without the ownership rule, fixed.** A name already held here skipped the rule and its registry grant, though held here is memory, not a grant. Every candidate is now checked and granted.
 - **Publication, fixed.** It is prepared before the commit and published origins first, each origins set rebound whole, so a fault part way leaves names unlisted rather than listed without their origin. The next attempt then adopts them again. An explicit claim of such a name before the repair clears its leftover origin, so it stays explicit.
-- **Missing table, fixed.** A store with no binding table reports `no binding table`.
+- **Missing table, superseded.** A store with no binding table once reported `no binding table`. Opening a store now creates any table it lacks (`mailbox._connect`), so one an older revision rebuilt reads as having no bindings, which is true of it: those recorded before went with the old file.
 
 Regressions, each with a `names-*` mutation case, cover:
 - contested and grant-less adoption;
@@ -184,6 +192,29 @@ Deferred, as reporting nits:
 - a held release that fails raises, where a pending one returns `ok: false`;
 - `restored` lists lanes without their unread counts;
 - dismissing a name another live server holds does not say that server keeps it.
+
+## A server that is replaced while you work
+
+An agent keeps the stdio server it started until its user reconnects it, so a merged fix used to reach a session only then, and of 20 live servers 16 ran a two-day-old revision (2026-12-24). A Claude Code session on a checkout now starts a small process, the **front** (`front.py`), which keeps the agent's pipes and runs the real server behind them.
+
+- **The session is the front, in every record.** The server is told the front's pid and creation key and answers with them (`procid.serve_as`). Registry rows, job ownership, delivery facts and a Monitor's `--owner-pid` name the process that lives through a swap, so no lane is ever free, and two servers side by side are one holder.
+- **The offer.** Each minute (the first after a random wait) the server looks whether its branch moved. If it holds nothing that only it knows, it offers to be replaced, once per revision: no tool body running, no background job, no owed write, no claimed, awaited or declared name, no notice whose receipt is out, and no unread mail that a new server would announce again. Its wake rests meanwhile.
+- **The swap.** With every client request answered, the front starts a new server, replays the client's own `initialize` to it, and lets the old one go only when the new one has answered with the same protocol version and capabilities. Otherwise it ends the new one and the old one goes on. Requests that arrive meanwhile wait. The client then gets `notifications/tools/list_changed`.
+
+**What it is not.** It carries no state across: a session that holds something keeps its server and gets the `revision_note` as before. Codex, Hermes, the bridge's workers and an install from PyPI are served directly. A Claude session woken by channel push, or not at all, has a front whose server never offers. The front itself is the one part a swap does not renew, so what it and a server say to each other (`serve --session`, the offer) may be added to, never changed.
+
+**Which code runs.** Whatever the checkout holds at that moment, as for any new session, so keep unfinished work in a worktree. `hardline-mcp serve` turns it off.
+
+**Verified live (2026-12-24, Claude Code 2.1.358, Windows).** In one `claude -p` session kept open over `stream-json`, with an isolated checkout and store, the code changed between two turns while the session said nothing. The second turn ran the new revision under the same pid, and called a tool that only the new revision has: Claude Code follows `list_changed`. The front costs about 17 MB and, on a machine at full load, a second at startup. Under a launcher installed before `cli:main` was its target it costs 57 MB, since that one loads the whole server: with every session closed, `python -m pip install -e .` makes a new one.
+
+**Review record (gpt-6.3-astra, 2026-12-24, two rounds on the design, two on the code).** The first design registered the server itself. It was rejected: the lane was free between two servers, an armed Monitor died with the old pid, and the old server was gone before the new one had proven itself. Registering the front answers all three. The second round found that a new server which registers and then fails would have unregistered the session at exit, so a server behind a front never does; a reader prunes the row once the front is gone. Rejected from the second round:
+- *a request admitted after the offer can be cancelled, answered, and missed.* The offer and every answer leave on one ordered stream, so the front reads the offer first and still counts that request as unanswered;
+- *explicit resume and retire messages for the wake.* It rests longer than a swap can take. The price is that an offer the front refuses, because a request came in within those milliseconds or the new code does not start, delays the session's next notice by up to 90 s, and is not repeated until the branch moves again;
+- *checking the branch again at the swap.* A checkout switched in those milliseconds would load as it does on any reconnect.
+
+The review of the code found that a cancelled call could leave a body still to run uncounted, that a client leaving during an offer left a server nobody would end, that a malformed answer ended the front, that a server which failed left its revision on record, and that a deadline striking as the answer came ended the server just accepted: all fixed. Rejected: *a readiness acknowledgement after `initialize`.* A server that answers and then hangs would win the swap, as it would a reconnect.
+
+**When the client kills the front** instead of closing its input, the server sees its input end and leaves as on a clean exit: it finishes the calls already running, whose results it alone may record.
 
 ## Operator note
 

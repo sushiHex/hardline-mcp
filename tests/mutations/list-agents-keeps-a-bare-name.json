@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        return history or \":\" not in name or name in live_lanes or name in active\n",
+  "after": "        return history or name in live_lanes or name in active\n",
+  "tests": [
+    "tests/test_sessions.py::test_list_agents_keeps_a_name_somebody_could_still_need[bare]"
+  ]
+}

@@ -1,8 +1,10 @@
 {
-  "file": "hardline_mcp/sessions.py",
-  "before": "    if agent == \"codex\" and bindings.reserved_label(label.strip()):\n",
+  "file": "hardline_mcp/server.py",
+  "before": "    if own and label != own and codex_queue.is_thread_id(label):\n",
   "after": "    if False:\n",
   "tests": [
-    "tests/test_codex_binding.py::test_thread_ids_are_not_reusable_codex_roles"
+    "tests/test_codex_binding.py::test_a_subagents_address_is_used_and_marked_as_never_woken",
+    "tests/test_codex_binding.py::test_reconnect_fork_and_live_exclusion",
+    "tests/test_codex_binding.py::test_another_threads_id_is_not_a_name_until_this_thread_is_known"
   ]
 }

@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "            if not parsed.get(\"ok\") and \"thread_id\" in parsed:\n                return _carry_process_telemetry(parsed, run)\n",
-  "after": "            if not parsed.get(\"ok\") and \"thread_id\" in parsed:\n                return parsed\n",
+  "before": "        parsed[\"error\"] = run[\"error\"]\n    return _carry_process_telemetry(parsed, run)\n",
+  "after": "        parsed[\"error\"] = run[\"error\"]\n    return parsed\n",
   "tests": [
     "tests/test_adapters.py::test_a_bare_call_reports_how_a_failed_turn_exited"
   ]

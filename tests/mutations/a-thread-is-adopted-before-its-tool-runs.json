@@ -1,0 +1,10 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "            if _thread_to_adopt():\n                await _in_thread(_announce_self)\n",
+  "after": "",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_first_call_that_dispatches_is_answered_at_the_threads_address[desktop]",
+    "tests/test_codex_binding.py::test_a_first_call_that_dispatches_is_answered_at_the_threads_address[created]",
+    "tests/test_codex_binding.py::test_a_first_call_that_dispatches_is_answered_at_the_threads_address[subagent]"
+  ]
+}

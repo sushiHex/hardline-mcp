@@ -30,17 +30,12 @@ from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
-from .mailbox import LANE_HINTS_TABLE, _connect, _default_now, _iso, _resolve_db
+from .mailbox import _connect, _default_now, _iso, _read_kept
 
 # A conversation claims few names; the cap only stops one that renames itself
 # endlessly from growing the table. Losing an old hint loses a suggestion.
 PER_CONVERSATION = 16
 ROWS = 1024
-
-
-def _ensure(conn: sqlite3.Connection) -> None:
-    # executescript commits first: call before a transaction, never inside one.
-    conn.executescript(LANE_HINTS_TABLE)
 
 
 def record(
@@ -50,12 +45,13 @@ def record(
     A grant hardline cannot attribute to a conversation (``None``: a Codex or
     Hermes claimant, a lane granted automatically) only clears the old hint:
     the name has moved on, whoever holds it now."""
-    with closing(_connect(_resolve_db(db_path))) as conn:
+    with closing(_connect(db_path)) as conn:
         # Look before reserving the writer: clearing runs on every automatic
         # registration, and there is almost never anything to clear.
-        if not conversation and not _rows(conn, "SELECT 1 FROM lane_hints WHERE recipient = ?", lane):
+        if not conversation and not conn.execute(
+            "SELECT 1 FROM lane_hints WHERE recipient = ?", (lane,)
+        ).fetchone():
             return
-        _ensure(conn)
         with conn:
             conn.execute("DELETE FROM lane_hints WHERE recipient = ?", (lane,))
             if not conversation:
@@ -94,8 +90,7 @@ def forget(
     """
     if not conversation:
         return False
-    with closing(_connect(_resolve_db(db_path))) as conn:
-        _ensure(conn)
+    with closing(_connect(db_path)) as conn:
         with conn:
             cursor = conn.execute(
                 "DELETE FROM lane_hints WHERE recipient = ? AND conversation = ?"
@@ -105,22 +100,16 @@ def forget(
     return cursor.rowcount > 0
 
 
-def held_before(conversation: Optional[str], *, db_path: Optional[Path] = None) -> list[str]:
-    """The names ``conversation`` last held, oldest first."""
+def held_before(conversation: Optional[str]) -> list[str]:
+    """The names ``conversation`` last held, oldest first. Every wake poll asks."""
     if not conversation:
         return []
-    with closing(_connect(_resolve_db(db_path))) as conn:
-        rows = _rows(
-            conn, "SELECT recipient FROM lane_hints WHERE conversation = ? ORDER BY rowid", conversation
-        )
-    return [r[0] for r in rows]
-
-
-def _rows(conn: sqlite3.Connection, sql: str, *params) -> list:
-    """A read that finds nothing in a store no hint was ever written to."""
     try:
-        return conn.execute(sql, params).fetchall()
+        rows = _read_kept(
+            "SELECT recipient FROM lane_hints WHERE conversation = ? ORDER BY rowid", (conversation,)
+        )
     except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
-        return []
+        if "no such table" in str(exc):  # an older revision's store, until a write adds it
+            return []
+        raise
+    return [r[0] for r in rows]

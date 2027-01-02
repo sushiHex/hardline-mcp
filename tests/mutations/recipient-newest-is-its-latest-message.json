@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "MAX(id) AS last",
+  "after": "MIN(id) AS last",
+  "tests": [
+    "tests/test_mailbox.py::test_every_recipient_is_counted_and_dated_by_its_latest_message"
+  ]
+}

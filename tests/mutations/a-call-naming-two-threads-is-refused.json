@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "                if thread and named != thread:\n",
+  "after": "                if False:\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_call_naming_two_threads_is_refused_and_teaches_nothing"
+  ]
+}

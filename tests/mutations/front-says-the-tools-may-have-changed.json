@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/front.py",
+  "before": "        _say(self.client_out, _TOOLS_CHANGED)\n        return True\n",
+  "after": "        return True\n",
+  "tests": [
+    "tests/test_front.py::test_a_new_server_takes_over_an_open_connection"
+  ]
+}

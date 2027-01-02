@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "                conn.row_factory = sqlite3.Row\n                _kept = (file, conn)\n",
+  "after": "                conn.row_factory = sqlite3.Row\n                conn.execute(\"BEGIN\")\n                _kept = (file, conn)\n",
+  "tests": [
+    "tests/test_mailbox.py::test_wake_reads_share_one_connection_and_see_every_commit",
+    "tests/test_mailbox.py::test_a_wake_read_holds_up_no_checkpoint"
+  ]
+}

@@ -11,6 +11,7 @@ Default every test to the unqualified case; the lane tests opt in explicitly.
 
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -35,22 +36,19 @@ sqlite3.connect = _connect_without_fsync
 
 # Isolate collection, subprocesses, and workers that outlive test fixtures.
 _store = tempfile.TemporaryDirectory(prefix="hardline-tests-")
-_previous_db = os.environ.get("HARDLINE_DB")
 os.environ["HARDLINE_DB"] = str(Path(_store.name) / "mailbox.db")
 # GitHub snapshots are private repository content: never the operator's cache.
-_previous_snapshots = os.environ.get("HARDLINE_GITHUB_SNAPSHOT_DIR")
 os.environ["HARDLINE_GITHUB_SNAPSHOT_DIR"] = str(Path(_store.name) / "github")
 
 # Run inside a Claude Code session, the suite inherits that session's own
 # inbox and the token that makes a message its own child's. A server under test
 # - in process or spawned - would prove it the session's (its ancestors include
 # that claude.exe) and post real notices into it. Never the operator's inbox.
-_INBOX_ENV = ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN")
-_previous_inbox = {name: os.environ.pop(name, None) for name in _INBOX_ENV}
+for _name in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
+    os.environ.pop(_name, None)
 
 from hardline_mcp import mailbox
 
-_previous_default = mailbox._DEFAULT_PATH
 mailbox._DEFAULT_PATH = Path(os.environ["HARDLINE_DB"])
 
 _LANE_ENV = (
@@ -110,21 +108,32 @@ def pytest_collectreport(report):
 
 
 def pytest_unconfigure(config):
-    """Retain isolation until workers stop, including on collection errors."""
+    """The store outlives the workers, collection errors included. The operator's
+    paths are never put back: this process ends here, and a thread that has not
+    must not find them."""
     server = sys.modules.get("hardline_mcp.server")
     if server is not None:
         server._async_executor.shutdown(wait=True)
-    mailbox._DEFAULT_PATH = _previous_default
-    for name, previous in (
-        ("HARDLINE_DB", _previous_db),
-        ("HARDLINE_GITHUB_SNAPSHOT_DIR", _previous_snapshots),
-        *_previous_inbox.items(),
-    ):
-        if previous is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = previous
     _store.cleanup()
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def db(tmp_path):
+    """A store of the test's own, for calls that name one."""
+    return tmp_path / "mb.db"
+
+
+@pytest.fixture
+def own_store(db, monkeypatch):
+    """The same store, as the one a call that names none uses. Apart from ``db``
+    so that a ``db_path`` lost on the way still reads the wrong store."""
+    monkeypatch.setenv("HARDLINE_DB", str(db))
+    return db
 
 
 @pytest.fixture
@@ -164,23 +173,27 @@ def _no_leaked_claims():
     """
     from hardline_mcp import adapters, procid
 
+    mailbox._drop_kept()
     adapters.reset_claimed_lanes()
     procid._current_identity = None
     server = sys.modules.get("hardline_mcp.server")
     if server is not None:
         server._last_heartbeat.clear()
         server._registration_failure.clear()
-        _reset_restoration(server)
+        _reset_wakes(server)
     yield
+    mailbox._drop_kept()  # Windows cannot delete a test's store while it is open
     adapters.reset_claimed_lanes()
     if (server := sys.modules.get("hardline_mcp.server")) is not None:
-        _reset_restoration(server)
+        _reset_wakes(server)
 
 
-def _reset_restoration(server) -> None:
-    """The Codex wake serve_streams installs, and what restoration last found,
-    are process state too: a pinned wake left behind turns every later async
-    dispatch into a continuity question."""
+def _reset_wakes(server) -> None:
+    """The pusher and wakes serve_streams installs, and what restoration last
+    found, are process state too: a pinned wake left behind turns every later
+    async dispatch into a continuity question."""
+    server.channel._pusher = None
+    server.announce.install()
     server._codex_wake.clear()
     server._restoration.update(
         policy="no thread", failure=None, outcomes={}, cursor=None, seen=set(), swept_at=None
@@ -245,6 +258,26 @@ def _no_codex_isolation_probes(monkeypatch, request):
         "_codex_sandbox_started",
         lambda exe, overrides, env, cwd, on_spawn=None, clean=False: {"ok": True},
     )
+
+
+@pytest.fixture
+def child():
+    """A live process that is not this one. It ends with this one, too: its
+    stdin closes."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
+    )
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+@pytest.fixture
+def live(child):
+    """The same, as its ``(pid, process_key)`` record."""
+    from hardline_mcp import procid
+
+    return child.pid, procid.process_key(child.pid)
 
 
 @pytest.fixture

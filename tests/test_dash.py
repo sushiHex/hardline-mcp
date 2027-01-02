@@ -1,10 +1,14 @@
 """The live dashboard: what it shows, what it must never show, and who may ask."""
 
 import json
+import os
+import re
+import socket
 import sqlite3
 import threading
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 import pytest
 
@@ -89,10 +93,9 @@ def test_the_dashboard_never_writes(tmp_path):
         dash.state(tmp_path / "none.db")
 
 
-def test_links_count_who_reached_whom_this_hour(tmp_path):
+def test_links_count_who_reached_whom_this_hour(db):
     from datetime import datetime, timedelta, timezone
 
-    db = tmp_path / "mb.db"
     ago = lambda minutes: (lambda: datetime.now(timezone.utc) - timedelta(minutes=minutes))
     mailbox.send("claude", "codex:a", SECRET, db_path=db, now_fn=ago(20))
     mailbox.send("claude", "codex:a", SECRET, db_path=db, now_fn=ago(5))
@@ -113,10 +116,9 @@ def test_links_count_who_reached_whom_this_hour(tmp_path):
     assert SECRET not in json.dumps(got)
 
 
-def test_a_line_with_no_calls_this_hour_is_inactive(tmp_path):
+def test_a_line_with_no_calls_this_hour_is_inactive(db):
     from datetime import datetime, timedelta, timezone
 
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lanes=["codex:idle"], db_path=db)
     sessions.register(agent="codex", lanes=["codex:talker"], db_path=db)
     sessions.register(agent="codex", lanes=["codex:was-busy"], db_path=db)
@@ -134,23 +136,37 @@ def test_a_line_with_no_calls_this_hour_is_inactive(tmp_path):
     assert lanes["codex:idle"]["idle_s"] < 120
 
 
-def test_a_session_hosted_by_a_spawned_cli_is_temporary(tmp_path):
-    db = tmp_path / "mb.db"
+@pytest.mark.parametrize("key, temp", [("its start", True), (None, False)], ids=["keyed", "keyless"])
+def test_a_session_hosted_by_a_spawned_cli_is_temporary(key, temp, db):
+    """Two missing keys are not a match: a bare pid proves nothing."""
     sessions.register(agent="claude", lanes=["claude:worker"], db_path=db)
     sessions.register(agent="claude", lanes=["claude:regular"], db_path=db)
     job = jobs.create(agent="claude", requester="claude:regular", label="w", request={}, db_path=db)
-    jobs.mark_running(job, child_pid=4242, db_path=db)
+    jobs.mark_running(job, db_path=db)
+    assert jobs.set_child_pid(job, 4242, started_key=key, db_path=db)
     raw = sqlite3.connect(db)
     with raw:
-        raw.execute("UPDATE agent_sessions SET host_pid = 4242 WHERE lane = 'claude:worker'")
+        raw.execute("UPDATE agent_sessions SET host_pid = 4242, host_key = ? WHERE lane = 'claude:worker'", (key,))
     raw.close()
     got = dash.state(db, probe=lambda pid, key: procid.ALIVE)
-    assert {lane["lane"]: lane["temp"] for lane in got["lanes"]} == {"claude:worker": True, "claude:regular": False}
-    assert got["temporary"] == ["claude:worker"]
+    assert {lane["lane"]: lane["temp"] for lane in got["lanes"]} == {"claude:worker": temp, "claude:regular": False}
+    assert got["temporary"] == (["claude:worker"] if temp else [])
 
 
-def test_playbook_jobs_are_recognised_by_their_label(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_session_on_a_spawned_clis_reused_pid_is_not_temporary(db):
+    server, host = os.getpid(), os.getppid()
+    sessions.register(
+        agent="claude", lanes=["claude:x"], host_pid=host, host_key=procid.process_key(host), db_path=db
+    )
+    job = jobs.create(agent="claude", requester="claude:y", label="w", request={}, db_path=db)
+    jobs.mark_running(job, db_path=db)
+    for pid in (server, host):
+        for key, temp in ((procid.process_key(pid), True), ("another start", False)):
+            assert jobs.set_child_pid(job, pid, started_key=key, db_path=db)
+            assert [lane["temp"] for lane in dash.state(db)["lanes"]] == [temp]
+
+
+def test_playbook_jobs_are_recognised_by_their_label(db):
     for label in ("roundtable-2-astra", "swim-lanes-r1-fable", "ping-pong-3-astra-high", "retry-review", "roundtable-x-astra"):
         jobs.create(agent="codex", requester="claude:x", label=label, request={}, db_path=db)
     by_label = {j["label"]: j["play"] for j in dash.state(db)["jobs"]}
@@ -163,8 +179,7 @@ def test_playbook_jobs_are_recognised_by_their_label(tmp_path):
     }
 
 
-def test_traffic_is_split_by_the_agent_that_placed_the_call(tmp_path):
-    db = tmp_path / "mb.db"
+def test_traffic_is_split_by_the_agent_that_placed_the_call(db):
     mailbox.send("claude", "codex:a", "x", db_path=db)
     mailbox.send("codex:x", "claude", "x", db_path=db)
     mailbox.send("codex:y", "claude", "x", db_path=db)
@@ -179,6 +194,41 @@ def test_traffic_is_split_by_the_agent_that_placed_the_call(tmp_path):
         raw.execute("UPDATE messages SET acked_at = created_at WHERE id IN (1, 2)")
     raw.close()
     assert dash.state(db)["traffic_unanswered"][-1] == 2  # only the calls nobody answered
+
+
+def test_jobs_of_one_second_are_listed_newest_first(tmp_path):
+    db, now = tmp_path / "mb.db", datetime.now(timezone.utc)
+    for label in ("older", "newer"):
+        job = jobs.create(
+            agent="codex", requester="claude:x", label=label, request={}, db_path=db, now_fn=lambda: now
+        )
+        jobs.mark_running(job, db_path=db)
+    jobs.finish(job, result={"ok": True}, db_path=db)
+    assert [j["label"] for j in dash.state(db)["jobs"]] == ["newer", "older"]
+
+
+def test_no_refresh_walks_the_mail_or_the_jobs(tmp_path, monkeypatch):
+    """The page refreshes every few seconds, and neither is ever deleted.
+    Only the newest calls are read from the table itself, from its end."""
+    db = _store(tmp_path)
+    asked, connect = [], sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(asked.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    dash.state(db)
+    monkeypatch.undo()
+    with sqlite3.connect(db) as conn:
+        walks = [
+            sql for sql in asked if sql.startswith("SELECT")
+            for step in conn.execute(f"EXPLAIN QUERY PLAN {sql}")
+            if step[3].replace("TABLE ", "") in ("SCAN messages", "SCAN jobs")
+        ]
+    conn.close()
+    assert len(walks) == 1 and "ORDER BY id DESC LIMIT" in walks[0], walks
 
 
 def test_the_store_is_opened_read_only(tmp_path, monkeypatch):
@@ -242,15 +292,39 @@ def test_the_span_follows_the_request(tmp_path):
     assert sum(six["traffic"]) == sum(hour["traffic"]) + 1
 
 
+def test_a_heading_colours_its_own_icon_not_the_badges_in_it():
+    """Badges sit inside headings, and ``h2 .ic`` turned their white icons grey."""
+    page = dash.PAGE.read_text(encoding="utf-8")
+    owners = re.findall(r"^([^{\n]+?)\s*\.ic \{[^}]*(?<![-\w])color:", page, re.M)
+    assert owners and [o for o in owners if not o.endswith(">")] == []
+
+
+def test_a_gradient_is_measured_in_the_drawing_s_units():
+    """The default unit is the shape's own box, and a level line's box has no
+    height: the key's two-way line was never drawn."""
+    page = dash.PAGE.read_text(encoding="utf-8")
+    gradients = re.findall(r"<linearGradient[^>]*>", page)
+    assert gradients and [g for g in gradients if 'gradientUnits="userSpaceOnUse"' not in g] == []
+
+
 def test_a_request_names_one_known_span():
     assert [dash._window(q) for q in ("", "window=15m", "window=6h", "window=2h", "window=1h&window=6h")] == [
         3600, 900, 21600, None, None]
 
 
+def test_starting_looks_no_name_up(tmp_path, monkeypatch):
+    """Where nothing answers for 127.0.0.1, that takes many seconds."""
+    asked = []
+    monkeypatch.setattr(socket, "getfqdn", lambda name="": asked.append(name) or name)
+    dash.serve(_store(tmp_path), 0).server_close()
+    assert asked == []
+
+
 @pytest.fixture
 def served(tmp_path):
     server = dash.serve(_store(tmp_path), 0)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # A short poll: shutdown() waits for the loop's next look at its flag.
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     yield server.server_address[1]
     server.shutdown()

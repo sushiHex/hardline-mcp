@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    if \"thread_id\" not in parsed and \"usage\" not in parsed:\n",
+  "after": "    if parsed.get(\"ok\") or (\"thread_id\" not in parsed and \"usage\" not in parsed):\n",
+  "tests": [
+    "tests/test_adapters.py::test_nonzero_exit_with_a_clean_result_is_still_a_failure[codex]"
+  ]
+}

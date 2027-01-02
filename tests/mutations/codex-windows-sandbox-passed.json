@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "    argv += sandbox.overrides\n",
-  "after": "",
+  "before": "        argv + sandbox.overrides,\n",
+  "after": "        argv,\n",
   "tests": [
     "tests/test_adapters.py::test_ask_codex_on_windows_runs_the_elevated_sandbox_past_the_runtimes[default]",
     "tests/test_adapters.py::test_ask_codex_on_windows_runs_the_elevated_sandbox_past_the_runtimes[high]"

@@ -10,11 +10,6 @@ LANE = "codex:batch"
 OLD = "codex:before"
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 class Wake(announce.Announcer):
     client = "test-client"
     transport = "test-transport"
@@ -89,17 +84,15 @@ async def test_ack_between_reservation_and_dispatch_cancels_unsent_notice(wake, 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("loss", ["grant", "owned", "stop"])
-async def test_initial_dispatch_rechecks_ownership_and_stop(wake, monkeypatch, loss):
+@pytest.mark.parametrize("loss", ["grant", "owned"])
+async def test_initial_dispatch_rechecks_ownership(wake, monkeypatch, loss):
     mail()
 
     def lose():
         if loss == "grant":
             monkeypatch.setattr(announce.sessions, "granted", lambda owned: ())
-        elif loss == "owned":
-            monkeypatch.setattr(adapters, "owned_recipients", lambda: ())
         else:
-            wake.stopped = True
+            monkeypatch.setattr(adapters, "owned_recipients", lambda: ())
 
     await run_steps(wake, monkeypatch, [lose])
     assert wake.calls == [] and wake.outstanding is None
@@ -225,18 +218,14 @@ async def test_reserved_id_beyond_front_page_still_dispatches(wake, monkeypatch)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("loss", ["grant", "stop"])
-async def test_changes_during_the_final_mail_read_cancel_initial_dispatch(wake, monkeypatch, loss):
+async def test_a_grant_lost_during_the_final_mail_read_cancels_initial_dispatch(wake, monkeypatch):
     mail()
     read = channel._read
 
     def change_during_read(sql, params):
         rows = read(sql, params)
         if "WHERE id IN" in sql:
-            if loss == "grant":
-                monkeypatch.setattr(announce.sessions, "granted", lambda owned: ())
-            else:
-                wake.stopped = True
+            monkeypatch.setattr(announce.sessions, "granted", lambda owned: ())
         return rows
 
     monkeypatch.setattr(channel, "_read", change_during_read)

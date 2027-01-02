@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "                _kept = (file, conn)\n            return _kept[1].execute(sql, params).fetchall()\n",
+  "after": "                _kept = (file, conn)\n            rows = _kept[1].execute(sql, params).fetchall()\n            _drop_kept()\n            return rows\n",
+  "tests": [
+    "tests/test_mailbox.py::test_wake_reads_share_one_connection_and_see_every_commit"
+  ]
+}

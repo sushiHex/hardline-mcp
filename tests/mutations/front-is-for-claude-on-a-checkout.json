@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/front.py",
+  "before": " or not (_ROOT / \".git\").exists() or adapters.self_agent() != \"claude\":\n",
+  "after": ":\n",
+  "tests": [
+    "tests/test_front.py::test_only_a_claude_session_on_a_checkout_gets_one"
+  ]
+}

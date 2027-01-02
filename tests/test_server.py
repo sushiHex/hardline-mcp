@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -30,6 +31,18 @@ def _immediate_submit(fn, *args, **kwargs):
     future = Future()
     future.set_result(fn(*args, **kwargs))
     return future
+
+
+def _as_real(name, fake):
+    """``fake``, refusing any call the real adapter function would refuse."""
+    return create_autospec(getattr(server.adapters, name), side_effect=fake)
+
+
+@pytest.fixture
+def async_store(monkeypatch, db, own_store):
+    """A store of the test's own, with async dispatch run in the caller."""
+    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+    return db
 
 
 def _enable_quota_decision(monkeypatch, selected_provider, *, reason="quota policy"):
@@ -52,12 +65,10 @@ def _enable_quota_decision(monkeypatch, selected_provider, *, reason="quota poli
 
 @pytest.mark.anyio
 async def test_async_result_goes_to_this_sessions_lane(
-    monkeypatch, tmp_path, in_session
+    monkeypatch, async_store, in_session
 ):
     """The defect this exists for: two sessions dispatched work, results were
     addressed to the shared "claude", and one session acked the other's."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -68,11 +79,11 @@ async def test_async_result_goes_to_this_sessions_lane(
 
     # Addressed to the lane, not the shared name.
     shared_msgs, _ = server.mailbox.inbox(
-        "claude", auto_ack=False, db_path=tmp_path / "mb.db"
+        "claude", auto_ack=False, db_path=async_store
     )
     assert shared_msgs == []
     lane_msgs, _ = server.mailbox.inbox(
-        f"claude:{in_session}", auto_ack=False, db_path=tmp_path / "mb.db"
+        f"claude:{in_session}", auto_ack=False, db_path=async_store
     )
     assert len(lane_msgs) == 1
 
@@ -84,14 +95,11 @@ async def test_async_result_goes_to_this_sessions_lane(
 
 @pytest.mark.anyio
 async def test_async_dispatch_is_refused_when_this_server_does_not_hold_the_result_lane(
-    monkeypatch, tmp_path, in_session
+    monkeypatch, async_store, db, in_session
 ):
     """_result_lane falls back to a lane without checking the grant; a notice
     addressed to a lane this process cannot consume is never read by the
     dispatcher. No job may be created for it (docs/first-call-registration.md)."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -103,18 +111,16 @@ async def test_async_dispatch_is_refused_when_this_server_does_not_hold_the_resu
 
     assert out["accepted"] is False and out["retryable"] is True
     assert "does not hold" in out["error"]
-    assert server.jobs.listing(db_path=db) == []
+    assert server.jobs.listing_with_counts(db_path=db)[0] == []
 
 
 @pytest.mark.anyio
 async def test_a_missing_grant_is_repaired_before_dispatch_is_refused(
-    monkeypatch, tmp_path, in_session
+    monkeypatch, async_store, in_session
 ):
     """A rebuilt store or a late-readable process key leaves a live session
     ungranted with nobody else holding its lane; admission re-registers, as a
     consuming read does, rather than refusing."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -127,12 +133,10 @@ async def test_a_missing_grant_is_repaired_before_dispatch_is_refused(
 
 @pytest.mark.anyio
 async def test_an_anonymous_session_may_dispatch_async_to_the_shared_name(
-    monkeypatch, tmp_path
+    monkeypatch, async_store
 ):
     """No lane means the shared mailbox, which no process holds by grant; the
     holding rule must not refuse what it cannot apply to."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -145,13 +149,10 @@ async def test_an_anonymous_session_may_dispatch_async_to_the_shared_name(
 @pytest.mark.anyio
 @pytest.mark.parametrize("failing", ["retire", "get"])
 async def test_a_store_read_after_admission_does_not_hide_the_accepted_job(
-    monkeypatch, tmp_path, in_session, failing
+    monkeypatch, async_store, db, in_session, failing
 ):
     """The job is queued and will run; a refused read must not become a tool
     error with no job_id, which invites dispatching the task again."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -182,10 +183,8 @@ async def test_a_store_read_after_admission_does_not_hide_the_accepted_job(
 
 @pytest.mark.anyio
 async def test_a_store_read_after_cancel_does_not_hide_the_kill_report(
-    monkeypatch, tmp_path
+    monkeypatch, db, own_store
 ):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     job_id = server.jobs.create(
         agent="codex", requester="claude", label=None, request={}, db_path=db
     )
@@ -207,12 +206,10 @@ async def test_a_store_read_after_cancel_does_not_hide_the_kill_report(
 
 
 @pytest.mark.anyio
-async def test_a_result_goes_to_the_lane_a_relaunch_gets_back(monkeypatch, tmp_path, in_session):
+async def test_a_result_goes_to_the_lane_a_relaunch_gets_back(monkeypatch, async_store, in_session):
     """A claim is a role: a relaunch loses it, and released, its unread
     notices go to the next claimant. The conversation's derived lane comes
     back with it, so that is where a result owed to the conversation goes."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -223,56 +220,41 @@ async def test_a_result_goes_to_the_lane_a_relaunch_gets_back(monkeypatch, tmp_p
 
 @pytest.mark.anyio
 async def test_a_result_skips_a_derived_lane_another_process_took(
-    monkeypatch, tmp_path, in_session
+    monkeypatch, async_store, db, in_session, child
 ):
     """After a store rebuild another process can take the derived lane first,
     and the heartbeat restores only the claim: the result must go where this
     session can still consume it."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
     assert (await server.register_session(label="construction"))["ok"] is True
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
-                             stdin=subprocess.DEVNULL)
-    try:
-        with server.mailbox._connect(db) as conn:
-            conn.execute("DELETE FROM agent_sessions")  # the rebuild
-        server.sessions.register(agent="claude", lane=f"claude:{in_session}", pid=other.pid,
-                                 db_path=db)
-        server.sessions.register(agent="claude", lanes=server.adapters.owned_recipients("claude"),
-                                 db_path=db)  # this session's heartbeat
-        dispatched = await server.ask_codex_async(prompt="go", from_agent="claude")
-        assert dispatched.get("lane") == "claude:construction", dispatched
-    finally:
-        other.kill()
-        other.wait()
+    with server.mailbox._connect(db) as conn:
+        conn.execute("DELETE FROM agent_sessions")  # the rebuild
+    server.sessions.register(agent="claude", lane=f"claude:{in_session}", pid=child.pid,
+                             db_path=db)
+    server.sessions.register(agent="claude", lanes=server.adapters.owned_recipients("claude"),
+                             db_path=db)  # this session's heartbeat
+    dispatched = await server.ask_codex_async(prompt="go", from_agent="claude")
+    assert dispatched.get("lane") == "claude:construction", dispatched
 
 
 @pytest.mark.anyio
-async def test_a_hermes_result_goes_to_its_claim(monkeypatch, tmp_path):
-    """Hermes still uses the launcher for its default and prefers a claim."""
-    monkeypatch.setattr(
-        server.adapters, "_session_anchor", [{"lane": "repo.11223344", "agent": "hermes"}]
-    )
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+async def test_a_codex_result_goes_to_its_claim(monkeypatch, async_store, spawned_by_codex):
+    """A parent-derived lane ends with its launcher, while a claimed name can
+    be claimed again after a restart: the claim is the address that lasts."""
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
     assert (await server.register_session(label="review"))["ok"] is True
-    dispatched = await server.ask_codex_async(prompt="go", from_agent="hermes")
-    assert dispatched["lane"] == "hermes:review"
+    dispatched = await server.ask_codex_async(prompt="go", from_agent="codex")
+    assert dispatched["lane"] == "codex:review"
 
 
 @pytest.mark.anyio
 async def test_inbox_sees_own_lane_and_broadcasts_but_not_other_sessions(
-    monkeypatch, tmp_path, in_session
+    in_session, db, own_store
 ):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     server.mailbox.send("codex", f"claude:{in_session}", "mine", db_path=db)
     server.mailbox.send("codex", "claude:other.9999zzzz", "not mine", db_path=db)
     server.mailbox.send("hermes", "claude", "broadcast", db_path=db)
@@ -283,10 +265,8 @@ async def test_inbox_sees_own_lane_and_broadcasts_but_not_other_sessions(
 
 @pytest.mark.anyio
 async def test_reads_and_acks_record_this_process_and_conversation(
-    monkeypatch, tmp_path, in_session
+    in_session, db, own_store
 ):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     read = server.mailbox.send("codex", f"claude:{in_session}", "read", db_path=db)
     await server.inbox(agent="claude")
     acked = server.mailbox.send("codex", "claude", "acked", db_path=db)
@@ -299,9 +279,7 @@ async def test_reads_and_acks_record_this_process_and_conversation(
 
 
 @pytest.mark.anyio
-async def test_ack_refuses_another_sessions_message(monkeypatch, tmp_path, in_session):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+async def test_ack_refuses_another_sessions_message(in_session, db, own_store):
     theirs = server.mailbox.send("codex", "claude:other.9999zzzz", "x", db_path=db)
     mine = server.mailbox.send("codex", f"claude:{in_session}", "y", db_path=db)
     shared = server.mailbox.send("codex", "claude", "z", db_path=db)
@@ -318,13 +296,11 @@ async def test_ack_refuses_another_sessions_message(monkeypatch, tmp_path, in_se
 
 
 @pytest.mark.anyio
-async def test_history_still_finds_lane_messages(monkeypatch, tmp_path, in_session):
+async def test_history_still_finds_lane_messages(in_session, db, own_store):
     """history() is the ack-proof recovery path - ack only sets acked_at and
     history ignores it. Filtering by exact equality silently stopped showing
     lane-addressed async results the moment lanes shipped, breaking the one
     way to retrieve a result another session had already acked."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     server.mailbox.send("codex", f"claude:{in_session}", "lane result", db_path=db)
     server.mailbox.send("hermes", "claude", "broadcast", db_path=db)
 
@@ -333,11 +309,7 @@ async def test_history_still_finds_lane_messages(monkeypatch, tmp_path, in_sessi
 
 
 @pytest.mark.anyio
-async def test_history_survives_an_ack_by_another_session(
-    monkeypatch, tmp_path, in_session
-):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+async def test_history_survives_an_ack_by_another_session(in_session, db, own_store):
     # A message to the SHARED name, which any session may ack - this is the
     # real incident: five results were addressed to bare "claude" and another
     # session acked them before their owner read them.
@@ -353,11 +325,9 @@ async def test_history_survives_an_ack_by_another_session(
 
 
 @pytest.mark.anyio
-async def test_explicit_lane_reads_only_that_lane(monkeypatch, tmp_path, in_session):
+async def test_explicit_lane_reads_only_that_lane(in_session, db, own_store):
     """Documented as reading only that lane; it also unioned in the caller's
     OWN lane, so inbox("claude:other") leaked this session's messages."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     server.mailbox.send("codex", f"claude:{in_session}", "mine", db_path=db)
     server.mailbox.send("codex", "claude:other.9999zzzz", "theirs", db_path=db)
 
@@ -366,14 +336,13 @@ async def test_explicit_lane_reads_only_that_lane(monkeypatch, tmp_path, in_sess
 
 
 @pytest.mark.anyio
-async def test_slow_dispatch_still_reports_dispatched(monkeypatch, tmp_path):
+async def test_slow_dispatch_still_reports_dispatched(monkeypatch, db, own_store):
     """The early-failure check must not turn a genuinely running dispatch into
     a failure, or ask_*_async stops being async at all. Uses the REAL executor
     with a task slower than the wait - the immediate-submit stub always
     completes instantly, so it cannot exercise this branch."""
     import time
 
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
 
     # The worker blocks on an event the TEST releases, rather than sleeping a
     # fixed duration. The old version slept 1.0s and asserted `started.is_set()`
@@ -419,7 +388,7 @@ async def test_slow_dispatch_still_reports_dispatched(monkeypatch, tmp_path):
         delivered = []
         while time.monotonic() < deadline:
             delivered, _ = server.mailbox.inbox(
-                "claude", auto_ack=False, db_path=tmp_path / "mb.db"
+                "claude", auto_ack=False, db_path=db
             )
             if delivered:
                 break
@@ -427,11 +396,10 @@ async def test_slow_dispatch_still_reports_dispatched(monkeypatch, tmp_path):
     assert delivered, "worker never delivered into the test mailbox"
 
 
-def test_unlaned_process_cannot_ack_a_lane(monkeypatch, tmp_path):
+def test_unlaned_process_cannot_ack_a_lane(db):
     """An unlaned process (Hermes, Codex, or a session missing the env)
     previously applied NO guard at all and could ack every session's mail -
     reachable by exactly the callers most likely to poll a shared mailbox."""
-    db = tmp_path / "mb.db"
     laned = server.mailbox.send("codex", "claude:fonts.1a2b3c4d", "theirs", db_path=db)
     bare = server.mailbox.send("codex", "claude", "shared", db_path=db)
 
@@ -444,11 +412,10 @@ def test_unlaned_process_cannot_ack_a_lane(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_deliver_to_a_lane_pushes_to_the_real_cli(monkeypatch, tmp_path):
+async def test_deliver_to_a_lane_pushes_to_the_real_cli(monkeypatch, own_store):
     """send(to_agent="claude:lane", deliver=True) persisted but then failed
     delivery: the full lane name was handed to a dispatcher that matches the
     roster exactly, so the send half-succeeded."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     seen = {}
 
     def fake_deliver(agent, notice):
@@ -469,10 +436,7 @@ async def test_deliver_to_a_lane_pushes_to_the_real_cli(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_send_accepts_lane_qualified_names_but_still_rejects_typos(
-    monkeypatch, tmp_path
-):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_send_accepts_lane_qualified_names_but_still_rejects_typos(own_store):
     ok = server._send_impl("claude", "claude:fonts.1a2b3c4d", "hi", deliver=False)
     assert ok["ok"] is True
     typo = server._send_impl("claude", "clod:fonts.1a2b3c4d", "hi", deliver=False)
@@ -505,16 +469,6 @@ def test_async_dispatch_is_bounded_not_unbounded():
         )
     finally:
         release.set()
-
-
-def test_async_executor_shutdown_is_registered_so_teardown_is_bounded():
-    """ThreadPoolExecutor joins its non-daemon workers at interpreter exit,
-    so without an explicit drain a full queue runs to completion before the
-    process can exit. Verified separately that an `atexit` registration is a
-    no-op here (threading's shutdown runs first), hence threading's own
-    registry."""
-    assert server._register_threading_atexit is not None
-    assert callable(server._drain_async_executor_at_exit)
 
 
 @pytest.mark.anyio
@@ -1049,9 +1003,7 @@ async def test_async_reserve_override_reaches_final_guard_and_job_audit(
     assert completed["result"]["routing"]["reserve_override"]["applied"] is True
 
 
-def test_send_impl_persists_without_deliver(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+def test_send_impl_persists_without_deliver(monkeypatch, own_store):
     called = []
     monkeypatch.setattr(
         server.adapters, "deliver", lambda *a, **k: called.append(a) or {"ok": True}
@@ -1063,9 +1015,7 @@ def test_send_impl_persists_without_deliver(monkeypatch, tmp_path):
     assert called == []  # deliver adapter never invoked
 
 
-def test_send_impl_invokes_deliver_when_flagged(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+def test_send_impl_invokes_deliver_when_flagged(monkeypatch, own_store):
     captured = {}
 
     def fake_deliver(agent, notice):
@@ -1081,28 +1031,18 @@ def test_send_impl_invokes_deliver_when_flagged(monkeypatch, tmp_path):
     assert "inbox(agent='hermes')" in captured["notice"]
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-def test_send_impl_rejects_unknown_agent(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+def test_send_impl_rejects_unknown_agent(db, own_store):
     r = server._send_impl("claude", "bob", "hi", deliver=False)
     assert r["ok"] is False and "unknown" in r["error"].lower()
     assert server.mailbox.history(db_path=db) == []  # nothing persisted
 
 
-def test_send_impl_success_has_ok_true(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+def test_send_impl_success_has_ok_true(own_store):
     r = server._send_impl("claude", "hermes", "hi", deliver=False)
     assert r["ok"] is True and isinstance(r["message_id"], int)
 
 
-def test_ask_codex_async_rejects_unknown_from_agent(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+def test_ask_codex_async_rejects_unknown_from_agent(own_store):
     r = server._ask_async_impl(
         "codex",
         server.adapters.ask_codex,
@@ -1119,26 +1059,12 @@ def test_ask_codex_async_rejects_unknown_from_agent(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_ask_codex_async_delivers_result_via_mailbox(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+async def test_ask_codex_async_delivers_result_via_mailbox(monkeypatch, async_store):
 
-    def fake_ask_codex(
-        prompt,
-        *,
-        model=None,
-        effort="default",
-        mode="default",
-        workdir=None,
-        write=False,
-        on_spawn=None,
-        github=None,
-        github_exclude=None,
-        github_tools="none",
-    ):
+    def fake_ask_codex(prompt, **kwargs):
         return {"ok": True, "reply": f"handled: {prompt}"}
 
-    monkeypatch.setattr(server.adapters, "ask_codex", fake_ask_codex)
+    monkeypatch.setattr(server.adapters, "ask_codex", _as_real("ask_codex", fake_ask_codex))
 
     dispatched = await server.ask_codex_async(
         prompt="review the diff", from_agent="claude", label="task-1"
@@ -1161,31 +1087,17 @@ async def test_ask_codex_async_delivers_result_via_mailbox(monkeypatch, tmp_path
 
 
 @pytest.mark.anyio
-async def test_ask_codex_async_survives_adapter_exception(monkeypatch, tmp_path):
+async def test_ask_codex_async_survives_adapter_exception(monkeypatch, async_store):
     # ask_codex/ask_claude are designed to never raise (every recognized
     # failure already comes back as {"ok": False, "error"}), but if one ever
     # did, the dispatch must still notify the caller via mailbox rather than
     # dying silently on the pool thread - a caller polling inbox() would
     # otherwise wait forever with no error surfaced anywhere.
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
 
-    def raising_ask_codex(
-        prompt,
-        *,
-        model=None,
-        effort="default",
-        mode="default",
-        workdir=None,
-        write=False,
-        on_spawn=None,
-        github=None,
-        github_exclude=None,
-        github_tools="none",
-    ):
+    def raising_ask_codex(prompt, **kwargs):
         raise RuntimeError("unexpected adapter failure")
 
-    monkeypatch.setattr(server.adapters, "ask_codex", raising_ask_codex)
+    monkeypatch.setattr(server.adapters, "ask_codex", _as_real("ask_codex", raising_ask_codex))
 
     dispatched = await server.ask_codex_async(
         prompt="review the diff", from_agent="claude"
@@ -1219,9 +1131,7 @@ def _fake_catalog(monkeypatch, *slugs):
 
 
 @pytest.mark.anyio
-async def test_ask_codex_async_resolves_a_family_at_admission(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+async def test_ask_codex_async_resolves_a_family_at_admission(monkeypatch, async_store):
     _fake_catalog(monkeypatch, "gpt-5.6-sol", "gpt-6-sol")
     ran_with = []
 
@@ -1244,10 +1154,11 @@ async def test_ask_codex_async_resolves_a_family_at_admission(monkeypatch, tmp_p
 
 
 @pytest.mark.anyio
-async def test_ask_codex_async_worker_cannot_re_decide_the_model(monkeypatch, tmp_path):
+async def test_ask_codex_async_worker_cannot_re_decide_the_model(
+    monkeypatch, own_store
+):
     # Admission sees "nova" listed as an identifier; by the time the worker
     # runs, the catalog lists only gpt-7-nova. The job must run what it recorded.
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setenv("HARDLINE_CODEX_CMD", "codex-under-test")
     monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     catalogs = [["nova"], ["gpt-7-nova"]]
@@ -1272,8 +1183,7 @@ async def test_ask_codex_async_worker_cannot_re_decide_the_model(monkeypatch, tm
 
 
 @pytest.mark.anyio
-async def test_ask_codex_async_full_pool_spawns_no_lookup(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_ask_codex_async_full_pool_spawns_no_lookup(monkeypatch, own_store):
     monkeypatch.setattr(server, "_async_slots", threading.BoundedSemaphore(1))
     assert server._async_slots.acquire(blocking=False)  # the pool is now full
     lookups = []
@@ -1288,9 +1198,7 @@ async def test_ask_codex_async_full_pool_spawns_no_lookup(monkeypatch, tmp_path)
 
 
 @pytest.mark.anyio
-async def test_ask_codex_async_omits_label_when_not_supplied(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+async def test_ask_codex_async_omits_label_when_not_supplied(monkeypatch, async_store):
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -1304,8 +1212,7 @@ async def test_ask_codex_async_omits_label_when_not_supplied(monkeypatch, tmp_pa
     assert body["job_id"].startswith("job_")  # durable handle always present
 
 
-def test_ask_claude_async_rejects_unknown_from_agent(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+def test_ask_claude_async_rejects_unknown_from_agent(own_store):
     r = server._ask_async_impl(
         "claude",
         server.adapters.ask_claude,
@@ -1322,26 +1229,12 @@ def test_ask_claude_async_rejects_unknown_from_agent(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_ask_claude_async_delivers_result_via_mailbox(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+async def test_ask_claude_async_delivers_result_via_mailbox(monkeypatch, async_store):
 
-    def fake_ask_claude(
-        prompt,
-        *,
-        model=None,
-        effort="default",
-        mode="default",
-        workdir=None,
-        write=False,
-        on_spawn=None,
-        github=None,
-        github_exclude=None,
-        github_tools="none",
-    ):
+    def fake_ask_claude(prompt, **kwargs):
         return {"ok": True, "reply": f"handled: {prompt}"}
 
-    monkeypatch.setattr(server.adapters, "ask_claude", fake_ask_claude)
+    monkeypatch.setattr(server.adapters, "ask_claude", _as_real("ask_claude", fake_ask_claude))
 
     dispatched = await server.ask_claude_async(
         prompt="refactor the retry loop", from_agent="codex", label="task-1"
@@ -1363,10 +1256,8 @@ async def test_ask_claude_async_delivers_result_via_mailbox(monkeypatch, tmp_pat
 
 @pytest.mark.anyio
 async def test_ask_claude_async_reports_chatgpt_as_sender_after_redirect(
-    monkeypatch, tmp_path
+    monkeypatch, async_store
 ):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     _enable_quota_decision(monkeypatch, "chatgpt", reason="ChatGPT has more headroom")
     codex_calls = []
     monkeypatch.setattr(
@@ -1450,9 +1341,7 @@ async def test_quota_policy_block_creates_no_async_job(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_ask_claude_async_omits_label_when_not_supplied(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+async def test_ask_claude_async_omits_label_when_not_supplied(monkeypatch, async_store):
     monkeypatch.setattr(
         server.adapters, "ask_claude", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -1467,9 +1356,7 @@ async def test_ask_claude_async_omits_label_when_not_supplied(monkeypatch, tmp_p
 
 
 @pytest.mark.anyio
-async def test_auto_ack_cannot_consume_another_sessions_lane(
-    monkeypatch, tmp_path, in_session
-):
+async def test_auto_ack_cannot_consume_another_sessions_lane(in_session, db, own_store):
     """auto_ack must honour the SAME lane guard as the explicit ack tool.
 
     ``ack`` passes this process's lane suffix and refuses a message qualified
@@ -1478,8 +1365,6 @@ async def test_auto_ack_cannot_consume_another_sessions_lane(
     session's results - exactly the failure lanes were introduced to stop,
     and reachable through the plain default now that reads consume.
     """
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     server.mailbox.send("codex", "claude:other.9999zzzz", "theirs", db_path=db)
 
     got = await server.inbox(agent="claude:other.9999zzzz")
@@ -1495,13 +1380,11 @@ async def test_auto_ack_cannot_consume_another_sessions_lane(
 
 @pytest.mark.anyio
 async def test_inbox_truncates_oversized_bodies_and_peek_returns_them_whole(
-    monkeypatch, tmp_path
+    db, own_store
 ):
     """Bounding the message COUNT is not enough on its own: one async result
     in the real mailbox reached 35k characters, so a small batch of them still
     lands tens of thousands of tokens in the caller's context."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     big = "x" * (server._MAX_BODY_CHARS + 5000)
     sent = server.mailbox.send("codex", "hermes", big, db_path=db)
     server.mailbox.send("codex", "hermes", "small", db_path=db)
@@ -1524,21 +1407,16 @@ async def test_inbox_truncates_oversized_bodies_and_peek_returns_them_whole(
 
 
 @pytest.mark.anyio
-async def test_peek_reports_a_missing_message(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_peek_reports_a_missing_message(own_store):
     got = await server.peek(message_id=999999)
     assert got["ok"] is False and "999999" in got["error"]
 
 
 @pytest.mark.anyio
-async def test_whole_inbox_response_is_bounded_not_just_each_body(
-    monkeypatch, tmp_path
-):
+async def test_whole_inbox_response_is_bounded_not_just_each_body(db, own_store):
     """Per-body capping alone still let a full batch reach ~200KB, which the
     host then truncated itself - so the response was cut anyway and the
     `truncated` flag understated it."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     for i in range(25):
         server.mailbox.send("codex", "hermes", f"{i}:" + "x" * 20_000, db_path=db)
 
@@ -1554,13 +1432,11 @@ async def test_whole_inbox_response_is_bounded_not_just_each_body(
 
 @pytest.mark.anyio
 async def test_a_maximal_batch_stays_within_the_advertised_worst_case(
-    monkeypatch, tmp_path, flood
+    flood, db, own_store
 ):
     """A consuming read may not drop what it consumed, so at the per-body
     floor a maximal batch necessarily exceeds the target budget. That ceiling
     is real and advertised rather than hidden behind the target."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     flood(db, [f"{i}:" + "z" * 5_000 for i in range(server.mailbox.MAX_INBOX_LIMIT)])
 
     got = await server.inbox(agent="hermes", limit=server.mailbox.MAX_INBOX_LIMIT)
@@ -1576,11 +1452,9 @@ async def test_a_maximal_batch_stays_within_the_advertised_worst_case(
 
 
 @pytest.mark.anyio
-async def test_consuming_read_returns_a_recovery_cursor(monkeypatch, tmp_path):
+async def test_consuming_read_returns_a_recovery_cursor(db, own_store):
     """The ack commits before the response can reach the caller, so the ids
     of what was consumed are what make a lost response recoverable."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     ids = [
         server.mailbox.send("codex", "hermes", f"m{i}", db_path=db)["message_id"]
         for i in range(4)
@@ -1598,10 +1472,8 @@ async def test_consuming_read_returns_a_recovery_cursor(monkeypatch, tmp_path):
 
 @pytest.mark.anyio
 async def test_history_caps_the_whole_page_and_hands_back_a_cursor(
-    monkeypatch, tmp_path, flood
+    flood, db, own_store
 ):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     flood(db, [f"{i}:" + "y" * 8_000 for i in range(60)])
 
     page = await server.history(agent="hermes", limit=50)
@@ -1622,13 +1494,11 @@ async def test_history_caps_the_whole_page_and_hands_back_a_cursor(
 
 @pytest.mark.anyio
 async def test_history_explains_an_unknown_agent_instead_of_returning_silence(
-    monkeypatch, tmp_path
+    db, own_store
 ):
     """An empty page for a filtered query read as 'no messages' when it
     actually meant 'wrong name' - an agent searched its display name for a
     while before learning its mailbox identity was 'hermes'."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     server.mailbox.send("claude", "hermes", "real traffic", db_path=db)
 
     got = await server.history(agent="MrAnderson")
@@ -1643,10 +1513,8 @@ async def test_history_explains_an_unknown_agent_instead_of_returning_silence(
 
 @pytest.mark.anyio
 async def test_list_agents_reports_roster_observed_names_and_own_identity(
-    monkeypatch, tmp_path, in_session
+    in_session, db, own_store
 ):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     server.mailbox.send("claude", "hermes", "a", db_path=db)
     server.mailbox.send("codex", f"claude:{in_session}", "b", db_path=db)
 
@@ -1660,8 +1528,7 @@ async def test_list_agents_reports_roster_observed_names_and_own_identity(
 
 
 @pytest.mark.anyio
-async def test_server_info_reports_version_limits_and_timeouts(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_server_info_reports_version_limits_and_timeouts(monkeypatch, own_store):
     monkeypatch.setenv("HARDLINE_QUOTA_ROUTER_COMMAND_JSON", '["quota-router"]')
     monkeypatch.setenv("HARDLINE_CLAUDE_WEEKLY_RESERVE_PERCENT", "7")
     got = await server.server_info()
@@ -1675,10 +1542,31 @@ async def test_server_info_reports_version_limits_and_timeouts(monkeypatch, tmp_
     assert got["quota_routing"]["claude_weekly_reserve_percent"] == 7
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["checkout", "linked-worktree"])
+@pytest.mark.parametrize("packed", [False, True], ids=["loose", "packed"])
+def test_the_revision_is_read_from_any_checkout(monkeypatch, tmp_path, linked, packed):
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(tmp_path / "main"), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            check=True, capture_output=True, encoding="utf-8",
+        ).stdout.strip()
+
+    (tmp_path / "main").mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "one")
+    git("worktree", "add", "-q", "-b", "side", str(tmp_path / "side"))
+    git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "two")
+    if packed:
+        git("pack-refs", "--all")
+    name = "side" if linked else "main"
+    monkeypatch.setattr(server, "_GIT", tmp_path / name / ".git")
+    assert server._read_head() == (f"refs/heads/{name}", git("rev-parse", name)[:12])
+
+
 @pytest.fixture
 def checkout(monkeypatch):
     """This process spawned on main at "aaa111"; the checkout says whatever is set."""
-    monkeypatch.setattr(server, "_revision_cache", [("refs/heads/main", "aaa111")])
+    monkeypatch.setattr(server, "_spawn_head", ("refs/heads/main", "aaa111"))
     monkeypatch.setattr(server, "_revision_told", set())
     now = {"ref": "refs/heads/main", "rev": "aaa111"}
     monkeypatch.setattr(server, "_read_head", lambda: (now["ref"], now["rev"]))
@@ -1686,8 +1574,9 @@ def checkout(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_a_server_says_when_its_checkout_has_moved(monkeypatch, tmp_path, in_session, checkout):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_a_server_says_when_its_checkout_has_moved(
+    in_session, checkout, own_store
+):
     same = await server.server_info()
     assert (same["code_revision"], same["checkout_revision"], same["revision_note"]) == (
         "aaa111", "aaa111", None,
@@ -1703,10 +1592,9 @@ async def test_a_server_says_when_its_checkout_has_moved(monkeypatch, tmp_path, 
 
 @pytest.mark.anyio
 async def test_a_checkout_on_another_branch_is_work_in_progress_not_news(
-    monkeypatch, tmp_path, in_session, checkout
+    in_session, checkout, own_store
 ):
     """Reconnecting then would load somebody's unfinished branch into the fleet."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     checkout.update(ref="refs/heads/feat/wip", rev="bbb222")
     got = await server.server_info()
     assert (got["checkout_revision"], got.get("revision_note")) == ("bbb222", None)
@@ -1715,8 +1603,9 @@ async def test_a_checkout_on_another_branch_is_work_in_progress_not_news(
 
 
 @pytest.mark.anyio
-async def test_inbox_says_a_moved_checkout_once_per_revision(monkeypatch, tmp_path, in_session, checkout):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_inbox_says_a_moved_checkout_once_per_revision(
+    in_session, checkout, own_store
+):
     assert "revision_note" not in await server.inbox(agent="claude")
     checkout["rev"] = "bbb222"
     assert "bbb222" in (await server.inbox(agent="claude")).get("revision_note", "")
@@ -1728,14 +1617,12 @@ async def test_inbox_says_a_moved_checkout_once_per_revision(monkeypatch, tmp_pa
 
 
 @pytest.mark.anyio
-async def test_server_info_reports_what_dispatch_would_run(monkeypatch, tmp_path):
+async def test_server_info_reports_what_dispatch_would_run(monkeypatch, own_store):
     """Dispatch's own resolver, asked afresh on every call, spawning nothing.
 
     Not a parallel guess: which Codex ran has cost an investigation outside
     the session that hit it (#31). A resolver answering differently each time
     tells delegation from a copy of the same rules, and a cache from neither."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
-
     def spawned(*args, **kwargs):
         raise AssertionError("a diagnostic started a process")
 
@@ -1757,8 +1644,7 @@ async def test_server_info_reports_what_dispatch_would_run(monkeypatch, tmp_path
 
 
 @pytest.mark.anyio
-async def test_a_failed_resolution_is_that_agents_error_alone(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_a_failed_resolution_is_that_agents_error_alone(monkeypatch, own_store):
     monkeypatch.delenv("HARDLINE_CODEX_CMD", raising=False)
     monkeypatch.setattr(server.adapters.shutil, "which", lambda _: None)
 
@@ -1791,11 +1677,8 @@ async def test_watch_descriptor_binds_this_process_and_mailbox(monkeypatch, tmp_
 
 @pytest.mark.anyio
 async def test_dispatch_returns_a_durable_handle_and_records_the_job(
-    monkeypatch, tmp_path
+    monkeypatch, async_store
 ):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "done"}
     )
@@ -1816,12 +1699,11 @@ async def test_dispatch_returns_a_durable_handle_and_records_the_job(
 
 
 @pytest.fixture
-def owed(monkeypatch, tmp_path):
+def owed(monkeypatch, own_store):
     """A store a job's terminal writes can be refused by, with no debts left
     over from another test."""
     import sqlite3
 
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setattr(server, "_debts", {})
     monkeypatch.setattr(server, "_debt_slots", {})
     monkeypatch.setattr(server, "_debt_rest_until", [0.0])
@@ -2006,7 +1888,7 @@ def dispatch():
     assert shutting_down.wait(60)  # owes only once the interpreter is exiting
     server._owe(db, job, finish)
 
-def serving(_serve_stdio):
+def serving(_serve_stdio, fronted):
     server._async_executor.submit(dispatch)
     started.wait(30)
 
@@ -2016,10 +1898,9 @@ print(job)
 """
 
 
-def test_a_clean_exit_pays_what_a_running_dispatch_still_owes(tmp_path):
+def test_a_clean_exit_pays_what_a_running_dispatch_still_owes(db):
     """atexit follows threading's shutdown, which joins a running dispatch: a
     debt it leaves after serving has ended is still paid before the exit."""
-    db = tmp_path / "mb.db"
     run = subprocess.run(
         [sys.executable, "-c", _LAST_MOMENT_DEBT, str(db)],
         capture_output=True, text=True, encoding="utf-8", timeout=120,
@@ -2039,38 +1920,32 @@ from hardline_mcp import jobs, server
 db = Path(sys.argv[1])
 running = jobs.create(agent="codex", requester="claude:r", label="a", request={}, db_path=db)
 queued = jobs.create(agent="codex", requester="claude:r", label="b", request={}, db_path=db)
-started, futures = threading.Event(), {}
+started, served = threading.Event(), threading.Event()
 slots = threading.BoundedSemaphore(2)
 
 def dispatch(job):
     jobs.mark_running(job, db_path=db)
     started.set()
-    # Hold the only worker until the drain has cancelled the queued job, so
-    # the worker cannot claim it first.
-    for _ in range(600):
-        if futures[queued].cancelled():
-            break
-        threading.Event().wait(0.1)
+    served.wait(60)  # hold the only worker past the drain, or it takes the queued job first
     jobs.finish(job, result={"ok": True}, db_path=db)
 
-def serving(_serve_stdio):
+def serving(_serve_stdio, fronted):
     for job in (running, queued):
         slots.acquire()
-        futures[job] = server._async_executor.submit(dispatch, job)
-        server._track_job(db, job, futures[job], slots)
+        server._track_job(db, job, server._async_executor.submit(dispatch, job), slots)
     started.wait(30)
 
 server.anyio.run = serving
 server.serve()
+served.set()
 print(running, queued)
 """
 
 
-def test_a_clean_exit_records_the_jobs_it_never_started(tmp_path):
+def test_a_clean_exit_records_the_jobs_it_never_started(db):
     """One worker, two accepted jobs: the exit cancels the queued one, and its
     requester is told so - failed, with a notice - instead of a row that sits
     queued until someone reads it as lost."""
-    db = tmp_path / "mb.db"
     run = subprocess.run(
         [sys.executable, "-c", _QUEUED_AT_EXIT, str(db)],
         capture_output=True, text=True, encoding="utf-8", timeout=120,
@@ -2249,10 +2124,9 @@ _INITIALIZE = json.dumps({
 })
 
 
-def test_the_module_entry_serves_once_whatever_its_arguments(tmp_path):
+def test_the_module_entry_serves_once_whatever_its_arguments(db):
     """python -m hardline_mcp.server serves, as it always did, from the one
     copy of the module it runs; through cli it would import a second."""
-    db = tmp_path / "mb.db"
     server.mailbox.send("a", "b", "c", db_path=db)
     run = subprocess.run(
         [sys.executable, "-X", "importtime", "-m", "hardline_mcp.server",
@@ -2281,12 +2155,9 @@ def test_a_debt_replaced_while_it_was_retried_is_kept(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_job_result_survives_the_mailbox_being_consumed(monkeypatch, tmp_path):
+async def test_job_result_survives_the_mailbox_being_consumed(monkeypatch, async_store):
     """The durability claim: a result recorded against the job is retrievable
     even after the delivered message has been consumed by a reading session."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
     monkeypatch.setattr(
         server.adapters,
         "ask_claude",
@@ -2305,9 +2176,7 @@ async def test_job_result_survives_the_mailbox_being_consumed(monkeypatch, tmp_p
 
 
 @pytest.mark.anyio
-async def test_job_result_refuses_an_unfinished_job(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+async def test_job_result_refuses_an_unfinished_job(db, own_store):
     job_id = server.jobs.create(
         agent="codex", requester="claude", label=None, request={}, db_path=db
     )
@@ -2316,11 +2185,9 @@ async def test_job_result_refuses_an_unfinished_job(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_a_job_orphaned_by_a_restart_is_visible_as_lost(monkeypatch, tmp_path):
+async def test_a_job_orphaned_by_a_restart_is_visible_as_lost(db, own_store):
     """What a restart used to do silently: the task vanished with no record.
     Now the row survives and reports why it never finished."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     job_id = server.jobs.create(
         agent="claude", requester="hermes", label="long-review", request={}, db_path=db
     )
@@ -2338,17 +2205,13 @@ async def test_a_job_orphaned_by_a_restart_is_visible_as_lost(monkeypatch, tmp_p
 
 
 @pytest.mark.anyio
-async def test_job_status_and_result_report_an_unknown_id(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+async def test_job_status_and_result_report_an_unknown_id(own_store):
     assert (await server.job_status(job_id="job_nope"))["ok"] is False
     assert (await server.job_result(job_id="job_nope"))["ok"] is False
 
 
 @pytest.mark.anyio
-async def test_list_jobs_summarizes_and_filters(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
+async def test_list_jobs_summarizes_and_filters(monkeypatch, async_store):
     monkeypatch.setattr(
         server.adapters, "ask_codex", lambda prompt, **k: {"ok": True, "reply": "a"}
     )
@@ -2371,12 +2234,9 @@ async def test_list_jobs_summarizes_and_filters(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_a_job_cancelled_before_start_never_spawns(monkeypatch, tmp_path):
+async def test_a_job_cancelled_before_start_never_spawns(monkeypatch, db, own_store):
     """End to end at the tool boundary: a cancel that lands before the worker
     claims the job must stop the agent from being invoked at all."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-
     spawned = []
 
     def never_should_run(prompt, **k):
@@ -2406,7 +2266,7 @@ async def test_a_job_cancelled_before_start_never_spawns(monkeypatch, tmp_path):
 
 @pytest.mark.anyio
 async def test_a_child_spawned_into_a_cancelled_job_is_killed_locally(
-    monkeypatch, tmp_path
+    monkeypatch, async_store, db
 ):
     """The window between Popen creating the child and its pid being recorded.
 
@@ -2415,9 +2275,6 @@ async def test_a_child_spawned_into_a_cancelled_job_is_killed_locally(
     process holds the handle and is the only one that can, which is why
     on_spawn's return value has to be honoured.
     """
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
-    monkeypatch.setattr(server._async_executor, "submit", _immediate_submit)
 
     killed = []
     monkeypatch.setattr(server.adapters, "_kill_tree", lambda proc: killed.append(proc))
@@ -2475,13 +2332,9 @@ async def test_a_child_spawned_into_a_cancelled_job_is_killed_locally(
 
 
 @pytest.mark.anyio
-async def test_list_jobs_summarizes_a_huge_result_instead_of_inlining_it(
-    monkeypatch, tmp_path
-):
+async def test_list_jobs_summarizes_a_huge_result_instead_of_inlining_it(db, own_store):
     """A listing that embedded 200 full agent replies would be the same
     context flood this package spent a release bounding everywhere else."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     job_id = server.jobs.create(
         agent="codex", requester="claude", label=None, request={}, db_path=db
     )
@@ -2500,9 +2353,7 @@ async def test_list_jobs_summarizes_a_huge_result_instead_of_inlining_it(
 
 
 @pytest.mark.anyio
-async def test_job_cancel_stops_a_running_job(monkeypatch, tmp_path):
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
+async def test_job_cancel_stops_a_running_job(monkeypatch, db, own_store):
     job_id = server.jobs.create(
         agent="codex", requester="claude", label=None, request={}, db_path=db
     )
@@ -2522,11 +2373,9 @@ async def test_job_cancel_stops_a_running_job(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_inbox_drains_a_backlog_across_polls(monkeypatch, tmp_path):
+async def test_inbox_drains_a_backlog_across_polls(db, own_store):
     """End-to-end at the tool boundary: the backlog that overflowed a real
     agent's context must drain in bounded batches rather than arrive at once."""
-    db = tmp_path / "mb.db"
-    monkeypatch.setenv("HARDLINE_DB", str(db))
     for i in range(30):
         server.mailbox.send("codex", "hermes", f"m{i}", db_path=db)
 
@@ -2548,10 +2397,9 @@ async def test_inbox_drains_a_backlog_across_polls(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_async_tools_round_trip(monkeypatch, tmp_path):
+async def test_async_tools_round_trip(own_store):
     # Exercise the actual async MCP tool wrappers (through _in_thread), not just
     # the sync _send_impl: send -> inbox -> ack -> inbox -> history end to end.
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
 
     sent = await server.send(from_agent="claude", to_agent="hermes", message="hi there")
     assert sent["ok"] is True and isinstance(sent["message_id"], int)
@@ -2569,3 +2417,34 @@ async def test_async_tools_round_trip(monkeypatch, tmp_path):
 
     hist = await server.history(agent="hermes")
     assert hist["count"] == 1 and hist["messages"][0]["body"] == "hi there"
+
+
+def _completed_job(db, requester):
+    job_id = server.jobs.create(
+        agent="codex", requester=requester, label=None, request={}, db_path=db
+    )
+    server.jobs.mark_running(job_id, db_path=db)
+    server.jobs.finish(job_id, result={"ok": True, "reply": "r"}, db_path=db)
+    return job_id
+
+
+@pytest.mark.anyio
+async def test_job_result_asks_for_a_verdict_and_records_it(async_store):
+    job_id = _completed_job(async_store, "hermes")
+
+    assert "verdict=" in (await server.job_result(job_id=job_id))["rate"]
+    assert await server.job_result(job_id=job_id, verdict="changed") == {
+        "ok": True,
+        "job_id": job_id,
+        "verdict": "changed",
+    }
+    after = await server.job_result(job_id=job_id)
+    assert after["verdict"] == "changed" and "rate" not in after
+
+
+@pytest.mark.anyio
+async def test_another_sessions_job_is_not_rated(async_store):
+    job_id = _completed_job(async_store, "claude:other.1a2b3c4d")
+
+    refused = await server.job_result(job_id=job_id, verdict="wrong")
+    assert refused["ok"] is False and "does not hold" in refused["error"]

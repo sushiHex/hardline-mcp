@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        if thread and f\"{agent}:{thread}\" not in contested:\n",
+  "after": "        if thread:\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_holder_that_cannot_be_probed_keeps_the_address",
+    "tests/test_codex_binding.py::test_reconnect_fork_and_live_exclusion"
+  ]
+}

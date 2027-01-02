@@ -25,8 +25,7 @@ def dispatch(**options):
     )
 
 
-def test_concurrent_admission_bounds_running_and_queued(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+def test_concurrent_admission_bounds_running_and_queued(monkeypatch, own_store):
     monkeypatch.setattr(server, "_ASYNC_MAX_PENDING", 3)
     monkeypatch.setattr(server, "_async_slots", threading.BoundedSemaphore(3))
     release, running = threading.Event(), threading.Semaphore(0)
@@ -44,7 +43,7 @@ def test_concurrent_admission_bounds_running_and_queued(monkeypatch, tmp_path):
             assert sum(r.get("accepted", False) for r in receipts) == 3
             assert running.acquire(timeout=5) and running.acquire(timeout=5)
             assert not running.acquire(blocking=False)
-            rows = jobs.listing()
+            rows = jobs.listing_with_counts()[0]
             assert sorted(row["state"] for row in rows) == [
                 "queued",
                 "running",
@@ -54,7 +53,7 @@ def test_concurrent_admission_bounds_running_and_queued(monkeypatch, tmp_path):
             assert all(r["retryable"] and "job_id" not in r for r in refused)
         finally:
             release.set()
-    assert all(row["state"] == "completed" for row in jobs.listing())
+    assert all(row["state"] == "completed" for row in jobs.listing_with_counts()[0])
 
 
 @pytest.mark.parametrize(
@@ -68,8 +67,7 @@ def test_concurrent_admission_bounds_running_and_queued(monkeypatch, tmp_path):
         {"prompt": "  "},
     ],
 )
-def test_invalid_request_is_rejected_before_admission(monkeypatch, tmp_path, options):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
+def test_invalid_request_is_rejected_before_admission(monkeypatch, options, own_store):
     monkeypatch.delenv("HARDLINE_ALLOW_WRITE", raising=False)
     slots = threading.BoundedSemaphore(1)
     slots.acquire()
@@ -77,13 +75,12 @@ def test_invalid_request_is_rejected_before_admission(monkeypatch, tmp_path, opt
     result = dispatch(**options)
     assert result["accepted"] is False
     assert "capacity" not in result["error"]
-    assert jobs.listing() == []
+    assert jobs.listing_with_counts()[0] == []
 
 
 def test_receipt_reports_queued_without_waiting_and_completion_releases_slot(
-    monkeypatch, tmp_path
+    monkeypatch, own_store
 ):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setattr(server, "_async_slots", threading.BoundedSemaphore(1))
     pending = []
 
@@ -108,9 +105,8 @@ def test_receipt_reports_queued_without_waiting_and_completion_releases_slot(
 
 
 def test_submission_failure_releases_capacity_and_finishes_record(
-    monkeypatch, tmp_path
+    monkeypatch, own_store
 ):
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     slots = threading.BoundedSemaphore(1)
     monkeypatch.setattr(server, "_async_slots", slots)
 
@@ -128,11 +124,10 @@ def test_submission_failure_releases_capacity_and_finishes_record(
 @pytest.mark.anyio
 @pytest.mark.parametrize("remote", [False, True])
 async def test_queued_cancellation_admits_replacement_while_worker_is_busy(
-    monkeypatch, tmp_path, remote
+    monkeypatch, remote, own_store
 ):
     from hardline_mcp.dispatch import CancellableExecutor
 
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     monkeypatch.setattr(server, "_async_slots", threading.BoundedSemaphore(2))
     catalog = {"models": [{"slug": "gpt-6-sol", "visibility": "list", "upgrade": None}]}
     monkeypatch.setattr(

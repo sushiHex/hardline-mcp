@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        if _revision_note(head) and head[1] != offered and wake.rest(True):\n",
+  "after": "        if _revision_note(head) and wake.rest(True):\n",
+  "tests": [
+    "tests/test_front.py::test_an_offer_is_made_once_per_revision_while_the_wake_rests"
+  ]
+}

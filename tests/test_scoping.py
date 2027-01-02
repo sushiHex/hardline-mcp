@@ -10,7 +10,7 @@ from contextlib import closing
 
 from hardline_mcp import bindings, delivery, jobs, mailbox, procid, sessions
 from test_codex_queue import OTHER, THREAD
-from test_thread_names import GONE, bind, live, me, rows, store  # noqa: F401 - fixtures
+from test_thread_names import GONE, bind, me, rows, store  # noqa: F401 - fixtures
 
 
 def test_a_dismissal_leaves_another_threads_binding_of_the_same_name(store):
@@ -22,8 +22,8 @@ def test_a_dismissal_leaves_another_threads_binding_of_the_same_name(store):
 
 
 def _page(store, **kw):
-    with closing(sqlite3.connect(store)) as raw:
-        got = bindings.page(raw, thread=THREAD, prefix="codex:", limit=10, **kw)
+    with closing(mailbox._connect(store)) as conn:
+        got = bindings.page(conn, thread=THREAD, prefix="codex:", limit=10, **kw)
     return [r["lane"] for r in got]
 
 
@@ -71,9 +71,8 @@ def test_a_binding_left_by_a_dead_predecessor_of_this_pid_is_not_held(store):
     assert [r["outcome"] for r in got] == ["candidate"], got
 
 
-def test_work_owed_to_a_lane_by_an_unprobeable_owner_still_holds_it(tmp_path, monkeypatch):
+def test_work_owed_to_a_lane_by_an_unprobeable_owner_still_holds_it(monkeypatch, db):
     """UNKNOWN is not death: the owner may still be coming back for the mail."""
-    db = tmp_path / "mb.db"
     job_id = jobs.create(
         agent="codex", requester="codex:construction", label=None,
         request={"prompt_chars": 1}, db_path=db,
@@ -88,8 +87,7 @@ def test_work_owed_to_a_lane_by_an_unprobeable_owner_still_holds_it(tmp_path, mo
     assert refused["ok"] is False and refused["outstanding_jobs"], refused
 
 
-def test_a_prune_keeps_what_it_could_not_probe_and_deletes_by_identity(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_a_prune_keeps_what_it_could_not_probe_and_deletes_by_identity(monkeypatch, db):
     mailbox.send("a", "b", "c", db_path=db)
     for pid, key in ((7, "gone"), (8, "unprobeable"), (9, "alive")):
         delivery.record_routes(pid, key, db_path=db, last_route="queue", queued=1)

@@ -3,7 +3,7 @@
   "before": "    return _hinted(agent, options[\"model\"], admitted)\n",
   "after": "    return admitted\n",
   "tests": [
-    "tests/test_model_routing.py::test_an_async_job_carries_the_hint_wherever_it_is_read[asyncio-codex-fable-ask_claude]",
-    "tests/test_model_routing.py::test_a_refusal_carries_the_hint[asyncio-claude-astra-ask_codex]"
+    "tests/test_model_routing.py::test_an_async_job_carries_the_hint_wherever_it_is_read[codex-fable-ask_claude]",
+    "tests/test_model_routing.py::test_a_refusal_carries_the_hint[claude-astra-ask_codex]"
   ]
 }

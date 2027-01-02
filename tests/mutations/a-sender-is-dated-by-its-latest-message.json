@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "\"SELECT sender, MAX(created_at) AS newest FROM messages\"",
+  "after": "\"SELECT sender, MIN(created_at) AS newest FROM messages\"",
+  "tests": [
+    "tests/test_sessions.py::test_list_agents_dates_a_sender_by_its_latest_message"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "    if any(given not in (None, thread) for given in ids):\n        return False\n",
+  "after": "",
+  "tests": [
+    "tests/test_thread_names.py::test_a_thread_without_a_source_is_top_level_only_as_its_own_root[child]",
+    "tests/test_codex_binding.py::test_created_thread_identity_is_shared_by_wake_and_claims",
+    "tests/test_codex_binding.py::test_untrusted_evidence_cannot_replace_a_pinned_turn"
+  ]
+}

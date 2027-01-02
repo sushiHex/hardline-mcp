@@ -2,11 +2,15 @@
 
 ``scripts/mutate.py`` refuses a stale anchor, but only when the catalog runs:
 minutes, in one CI job, after a push. These are the same checks in
-milliseconds, on every platform, with the suite.
+seconds, on every platform, with the suite (a parameter's id needs one
+collection of the files that have one).
 """
 
 import importlib.util
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,28 +25,53 @@ KEYS = {"file", "before", "after", "tests"}
 
 def stale(cases: dict) -> list[str]:
     """Cases ``mutate.py`` would refuse to apply, by its own rule."""
-    found = []
+    found, texts = [], {}
     for name, case in cases.items():
         try:
-            mutate._validate(ROOT, case)
+            mutate._validate(ROOT, case, texts)
         except (ValueError, OSError) as exc:
             found.append(f"{name}: {exc}")
     return found
 
 
+def collected(paths: list[str]) -> set[str]:
+    """The node ids pytest collects from ``paths``: a parameter's id exists
+    nowhere in the source, so only collection can say it still does."""
+    if not paths:
+        return set()
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *paths],
+        cwd=ROOT,
+        env={**os.environ, "PYTEST_ADDOPTS": ""},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    return {line.strip() for line in run.stdout.splitlines() if "::" in line}
+
+
 def unselected(cases: dict) -> list[str]:
-    """Selectors naming a test that no longer exists: a rename selects nothing."""
-    found = []
+    """Selectors naming a test that no longer exists: a rename selects nothing,
+    and neither does a parameter whose id changed."""
+    found, defined, parametrized = [], {}, []
     for name, case in cases.items():
         for selector in case["tests"]:
             path, _, test = selector.partition("::")
             function = test.split("[", 1)[0].split("::")[-1]
-            try:
-                source = (ROOT / path).read_text(encoding="utf-8")
-            except OSError:
-                source = ""
-            if not re.search(rf"^\s*(async )?def {re.escape(function)}\(", source, re.M):
+            if path not in defined:
+                try:
+                    source = (ROOT / path).read_text(encoding="utf-8")
+                except OSError:
+                    source = ""
+                defined[path] = set(re.findall(r"^\s*(?:async )?def (\w+)\(", source, re.M))
+            if function not in defined[path]:
                 found.append(f"{name}: {selector}")
+            elif "[" in selector:
+                parametrized.append((name, selector))
+    ids = collected(sorted({selector.partition("::")[0] for _, selector in parametrized}))
+    found += [f"{name}: {selector}" for name, selector in parametrized if selector not in ids]
     return found
 
 
@@ -88,6 +117,13 @@ def test_the_checks_see_a_stale_anchor_and_a_renamed_test():
     }
     assert stale({"x": case}) == ["x: stale or ambiguous mutation anchor"]
     assert unselected({"x": case}) == ["x: tests/test_server.py::test_renamed_long_ago[param]"]
+
+
+def test_the_checks_see_a_parameter_whose_id_changed():
+    """The test still exists, so its name alone passes; the case selects nothing."""
+    gone = "tests/test_cli_routing.py::test_each_subcommand_reaches_its_own_module[gone-gone]"
+    kept = "tests/test_cli_routing.py::test_each_subcommand_reaches_its_own_module[dash-dash]"
+    assert unselected({"x": {"tests": [gone, kept]}}) == [f"x: {gone}"]
 
 
 def test_the_checks_see_a_misspelled_key_and_an_empty_selection():

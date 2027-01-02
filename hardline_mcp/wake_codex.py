@@ -116,11 +116,9 @@ class CodexWake:
                 if method == "turn/start":
                     # A matching rejection proves this submission did not run.
                     self.uncertain_until = 0.0
-                if error.get("code") == -32001:
+                if error["code"] == -32001:
                     raise watch.Unavailable("Codex app-server is overloaded")
-                raise RuntimeError(
-                    f"Codex rejected {method}: {error.get('message', error)}"
-                )
+                raise RuntimeError(f"Codex rejected {method}: {error['message']}")
             result = message.get("result")
             if not isinstance(result, dict):
                 raise RuntimeError("app-server response is missing an object result")

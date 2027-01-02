@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "    + \", \".join(re.findall(r\"CREATE TABLE IF NOT EXISTS (\\w+)\", _SCHEMA))\n",
+  "after": "    + \", \".join(_ADDED_COLUMNS)\n",
+  "tests": [
+    "tests/test_identity.py::test_one_connection_restores_whatever_a_rebuild_left_out"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "while procid.instance_state(pid, key) != procid.DEAD:",
+  "after": "while [procid.instance_state(pid, key)]:",
+  "tests": [
+    "tests/test_bridge.py::test_a_session_ends_with_the_agent_that_opened_it"
+  ]
+}

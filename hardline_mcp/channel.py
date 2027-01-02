@@ -73,14 +73,9 @@ class Unavailable(Exception):
 
 
 def _read(sql: str, params: tuple) -> list[sqlite3.Row]:
-    """One short read-only query, like ``watch.read_pending``: ``mode=ro``, no
-    initializing connect, no transaction held past the statement."""
-    db = mailbox._resolve_db(None).resolve()
+    """``mailbox._read_kept``, with every way to fail as one."""
     try:
-        uri = db.as_uri() + "?mode=ro"
-        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as conn:
-            conn.row_factory = sqlite3.Row
-            return conn.execute(sql, params).fetchall()
+        return mailbox._read_kept(sql, params)
     except (sqlite3.Error, OSError) as exc:
         raise Unavailable(str(exc)) from exc
 
@@ -191,9 +186,8 @@ class Pusher:
         self.active = False
         # message id -> {"reminded": n, "next": datetime}
         self.schedule: dict[int, dict] = {}
-        # receipt nonce -> when that push went out; unreceipted push times
+        # receipt nonce -> when that push went out, for every unreceipted push
         self.receipts: dict[str, datetime] = {}
-        self.unreceipted: list[datetime] = []
         self.notices: list[str] = []
         self.pointed: dict[str, int] = {}  # name held before -> newest id told
         self.facts: dict = {}
@@ -251,12 +245,11 @@ class Pusher:
             pushed = self.receipts.get(nonce)
             if pushed is None:
                 return False
-            self.unreceipted = [t for t in self.unreceipted if t > pushed]
             # Spent, along with every earlier nonce: each receipt counts once.
             self.receipts = {n: t for n, t in self.receipts.items() if t > pushed}
             previous = self.facts.get("last_receipted_push_at")
             self.facts["last_receipted_push_at"] = max(filter(None, (previous, pushed)))
-            self.facts["oldest_unreceipted_at"] = min(self.unreceipted, default=None)
+            self.facts["oldest_unreceipted_at"] = min(self.receipts.values(), default=None)
             snapshot = self._snapshot()
         self._write(snapshot)
         return True
@@ -362,7 +355,6 @@ class Pusher:
             entry["reminded"] += 1
         with self._lock:
             self.receipts[nonce] = now
-            self.unreceipted.append(now)
             self.facts["last_push_at"] = now
             if not self.facts.get("oldest_unreceipted_at"):
                 self.facts["oldest_unreceipted_at"] = now
@@ -386,13 +378,11 @@ class Pusher:
                 entry["next"] = now
         with self._lock:
             self.receipts.pop(nonce, None)
-            with contextlib.suppress(ValueError):
-                self.unreceipted.remove(now)
-            self.facts["oldest_unreceipted_at"] = min(self.unreceipted, default=None)
+            self.facts["oldest_unreceipted_at"] = min(self.receipts.values(), default=None)
             # Every push actually written is either still unreceipted or
             # covered by the last receipt, so the latest of those is the last
             # real push - not this one.
-            written = [*self.unreceipted, self.facts.get("last_receipted_push_at")]
+            written = [*self.receipts.values(), self.facts.get("last_receipted_push_at")]
             self.facts["last_push_at"] = max(filter(None, written), default=None)
             snapshot = self._snapshot()
         self._write(snapshot)
@@ -459,10 +449,8 @@ def state() -> Optional[str]:
 async def tap(read, forward, initialized: anyio.Event, client: dict) -> None:
     """Forward every client message unchanged, noting the client and init.
 
-    Each ``tools/call``'s params also go to ``client["on_call"]`` when a
-    transport has set one (``codex_queue`` reads its thread there); this module
-    knows nothing about what it looks for. Duck-typed against the SDK's message
-    objects, so this module needs no MCP import.
+    Duck-typed against the SDK's message objects, so this module needs no MCP
+    import.
     """
     async with read, forward:
         async for item in read:
@@ -477,7 +465,4 @@ async def tap(read, forward, initialized: anyio.Event, client: dict) -> None:
                 client["name"] = name if isinstance(name, str) else None
             elif method == "notifications/initialized":
                 initialized.set()
-            elif method == "tools/call" and client.get("on_call") is not None:
-                with contextlib.suppress(Exception):
-                    client["on_call"](getattr(root, "params", None))
             await forward.send(item)

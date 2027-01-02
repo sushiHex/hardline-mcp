@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "            found = os.stat(db)\n",
+  "after": "            _connect(None).close()\n            found = os.stat(db)\n",
+  "tests": [
+    "tests/test_mailbox.py::test_a_wake_read_of_a_missing_store_is_an_error_and_creates_nothing",
+    "tests/test_mailbox.py::test_a_store_that_vanishes_as_a_wake_opens_it_is_not_created"
+  ]
+}

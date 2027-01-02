@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -396,15 +397,7 @@ def test_ask_codex_advisory_isolates_context_and_api_overrides(monkeypatch, tmp_
         "rmtree",
         lambda path, ignore_errors: removed.append((path, ignore_errors)),
     )
-    stdout = _codex_stream(
-        {"type": "thread.started", "thread_id": "thread-advisory"},
-        {
-            "type": "item.completed",
-            "item": {"type": "agent_message", "text": "reviewed"},
-        },
-        {"type": "turn.completed", "usage": {"input_tokens": 10}},
-    )
-    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=stdout))
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("reviewed")))
 
     out = adapters.ask_codex(
         "review", model="gpt-5.6-sol", effort="high", mode="advisory"
@@ -433,12 +426,7 @@ def test_ask_codex_advisory_isolates_context_and_api_overrides(monkeypatch, tmp_
 
 
 def test_ask_codex_uses_explicit_workdir(monkeypatch, tmp_path):
-    stdout = _codex_stream(
-        {"type": "thread.started", "thread_id": "thread-workdir"},
-        {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
-        {"type": "turn.completed", "usage": {}},
-    )
-    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=stdout))
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("ok")))
 
     out = adapters.ask_codex("inspect", workdir=str(tmp_path))
 
@@ -452,12 +440,7 @@ def test_ask_codex_resolves_relative_workdir_once(monkeypatch, tmp_path):
     child = tmp_path / "child"
     child.mkdir()
     monkeypatch.chdir(tmp_path)
-    stdout = _codex_stream(
-        {"type": "thread.started", "thread_id": "thread-relative"},
-        {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
-        {"type": "turn.completed", "usage": {}},
-    )
-    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=stdout))
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("ok")))
 
     out = adapters.ask_codex("inspect", workdir="child")
 
@@ -498,15 +481,7 @@ def test_ask_codex_write_enabled_for_truthy_synonyms(monkeypatch, tmp_path, valu
     # be a silent footgun that leaves write mode looking "on" to an operator
     # but actually off - accept the common spellings, case-insensitively.
     monkeypatch.setenv("HARDLINE_ALLOW_WRITE", value)
-    stdout = _codex_stream(
-        {"type": "thread.started", "thread_id": "thread-write"},
-        {
-            "type": "item.completed",
-            "item": {"type": "agent_message", "text": "patched"},
-        },
-        {"type": "turn.completed", "usage": {}},
-    )
-    _capture_run(monkeypatch, _FakeCompleted(stdout=stdout))
+    _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("patched")))
 
     out = adapters.ask_codex("patch it", workdir=str(tmp_path), write=True)
 
@@ -543,21 +518,14 @@ def test_ask_codex_write_rejects_advisory_mode(allow_write, tmp_path):
 def test_ask_codex_write_adds_workspace_write_sandbox(
     allow_write, monkeypatch, tmp_path
 ):
-    stdout = _codex_stream(
-        {"type": "thread.started", "thread_id": "thread-write"},
-        {
-            "type": "item.completed",
-            "item": {"type": "agent_message", "text": "patched"},
-        },
-        {"type": "turn.completed", "usage": {}},
-    )
-    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=stdout))
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("patched")))
 
     out = adapters.ask_codex("patch it", workdir=str(tmp_path), write=True)
 
     assert out["ok"] is True
     argv = calls[0]["cmd"]
     assert _pin(argv) == "workspace-write"
+    assert "read-only" not in argv
     assert 'approval_policy="never"' in _overrides(argv)
     assert "-a" not in argv  # codex exec rejects it
     assert argv[argv.index("-C") + 1] == str(tmp_path)
@@ -584,7 +552,8 @@ def test_a_write_run_keeps_codex_git_check_and_says_why_it_refused(
     assert out.get("ok") is False and "git repository" in out.get("hint", ""), out
 
 
-def test_ask_codex_default_pins_the_read_only_sandbox(monkeypatch):
+@pytest.mark.parametrize("options", [{}, {"effort": "high"}], ids=["bare", "effort"])
+def test_ask_codex_default_pins_the_read_only_sandbox(monkeypatch, options):
     """This test previously asserted `--sandbox` was ABSENT by default, to keep
     the argv byte-identical to before the write param existed. That preserved a
     hole: with no --sandbox flag the child inherits the host's
@@ -601,29 +570,12 @@ def test_ask_codex_default_pins_the_read_only_sandbox(monkeypatch):
     monkeypatch.setattr(adapters, "_discover_codex", lambda: None)
     calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("codex reply")))
 
-    out = adapters.ask_codex("summarize")
+    out = adapters.ask_codex("summarize", **options)
 
     assert out["ok"] is True
     argv = calls[0]["cmd"]
     assert _pin(argv) == "read-only"
     assert not [o for o in _overrides(argv) if o.startswith("approval_policy")]  # untouched on the read path
-
-
-def test_ask_codex_optioned_read_also_pins_read_only(monkeypatch):
-    calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
-    adapters.ask_codex("summarize", effort="high")
-    argv = calls[0]["cmd"]
-    assert _pin(argv) == "read-only"
-
-
-def test_ask_codex_write_still_gets_workspace_write(monkeypatch, tmp_path, allow_write):
-    """The read-only pin must not shadow the write sandbox."""
-    calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
-    adapters.ask_codex("fix it", workdir=str(tmp_path), write=True)
-    argv = calls[0]["cmd"]
-    assert _pin(argv) == "workspace-write"
-    assert "read-only" not in argv
-    assert 'approval_policy="never"' in _overrides(argv)
 
 
 # Captured at import: conftest replaces it with a stub inside every test.
@@ -742,7 +694,8 @@ def test_the_windows_sandbox_reaches_write_and_advisory(
     """Advisory builds an environment of its own; the decoy lands in it."""
     advisory_env = {"CODEX_HOME": str(tmp_path / "home"), "LOCALAPPDATA": REAL_LOCALAPPDATA}
     monkeypatch.setattr(
-        adapters, "_prepare_codex_advisory", lambda: (None, advisory_env, str(tmp_path))
+        adapters, "_isolate_codex",
+        lambda workdir: (None, advisory_env, str(tmp_path), str(tmp_path)),
     )
     calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     workdir = None if kwargs.get("mode") == "advisory" else str(tmp_path)
@@ -833,6 +786,72 @@ def test_a_relocated_store_is_denied_where_it_resolves(monkeypatch, windows, sec
     assert _denies(access, [tmp_path / "rel" / "mb.db"])
 
 
+@pytest.mark.parametrize(
+    "found, given",
+    [
+        ("\\\\?\\C:\\x\\mb.db-wal", "C:\\x\\mb.db-wal"),
+        ("\\\\?\\UNC\\host\\share\\mb.db-wal", "\\\\host\\share\\mb.db-wal"),
+        ("\\\\?\\Volume{1}\\mb.db-wal", "\\\\?\\Volume{1}\\mb.db-wal"),  # no plain name: refused
+        pytest.param(
+            "\\\\?\\C:\\x\\odd.", "\\\\?\\C:\\x\\odd.",
+            marks=pytest.mark.skipif(os.name != "nt", reason="Windows reads it as C:\\x\\odd"),
+        ),
+    ],
+    ids=["drive", "share", "volume", "dot"],
+)
+def test_a_file_that_comes_or_goes_while_resolved_is_named_plainly(monkeypatch, found, given):
+    monkeypatch.setattr(adapters.Path, "resolve", lambda self: adapters.Path(found))
+    assert adapters._resolved([adapters.Path("mb.db-wal")]) == [adapters.Path(given)]
+
+
+def test_a_file_deleted_while_resolved_is_resolved_again(monkeypatch):
+    """MXC cannot start over a denial of $Extend\\$Deleted."""
+    answers = ["\\\\?\\C:\\$Extend\\$Deleted\\0012", "C:\\x\\mb.db-wal"]
+    monkeypatch.setattr(adapters.Path, "resolve", lambda self: adapters.Path(answers.pop(0)))
+    assert adapters._resolved([adapters.Path("mb.db-wal")]) == [adapters.Path("C:\\x\\mb.db-wal")]
+
+
+def test_a_job_running_at_exit_still_gets_its_denials(monkeypatch, windows, secret_home):
+    """The exit awaits a running job, which may only now reach its sandbox,
+    after the interpreter has stopped every pool from taking work."""
+    from concurrent.futures import thread
+
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("codex reply")))
+    adapters.ask_codex("summarize")
+    monkeypatch.setattr(thread, "_shutdown", True)
+    with pytest.raises(RuntimeError, match="after interpreter shutdown"):
+        thread.ThreadPoolExecutor(1).submit(int)
+    try:
+        out = adapters.ask_codex("summarize")
+    except RuntimeError as exc:
+        raise AssertionError("the exit failed a running job") from exc
+    assert out["ok"], out
+    first, last = (_access(call["cmd"]) for call in (calls[0], calls[-1]))
+    assert first and first == last
+
+
+def test_a_relocated_snapshot_store_is_denied(monkeypatch, windows, secret_home, tmp_path):
+    """Stored GitHub snapshots hold other reviews' diffs, private repositories'
+    included: moved out of ~/.cache/hardline-mcp, they are denied where they are."""
+    (tmp_path / "snapshots").mkdir()
+    monkeypatch.setenv("HARDLINE_GITHUB_SNAPSHOT_DIR", str(tmp_path / "snapshots"))
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("codex reply")))
+    adapters.ask_codex("summarize")
+    assert _denies(_access(calls[0]["cmd"]), [tmp_path / "snapshots"])
+
+
+def test_a_relative_snapshot_setting_still_lets_a_plain_review_run(monkeypatch, windows, secret_home):
+    """Storage refuses a relative directory, so nothing is kept there; a review
+    with no github evidence must not fail over it."""
+    monkeypatch.setenv("HARDLINE_GITHUB_SNAPSHOT_DIR", "snapshots")
+    _capture_run(monkeypatch, _FakeCompleted(stdout=_codex_reply("codex reply")))
+    try:
+        result = adapters.ask_codex("summarize")
+    except Exception as exc:  # noqa: BLE001 - the failure under test
+        raise AssertionError(f"a plain review failed over the setting: {exc!r}") from exc
+    assert result["ok"] is True
+
+
 def test_both_claude_homes_are_denied(monkeypatch, windows, secret_home, tmp_path):
     """A relocated Claude home does not prove the default one empty."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
@@ -888,8 +907,10 @@ def test_advisory_denies_its_copy_of_the_codex_login_too(
     copy = tmp_path / "advisory" / "codex-home"
     copy.mkdir(parents=True)
     monkeypatch.setattr(
-        adapters, "_prepare_codex_advisory",
-        lambda: (None, {**os.environ, "CODEX_HOME": str(copy)}, str(tmp_path / "advisory")),
+        adapters, "_isolate_codex",
+        lambda workdir: (
+            None, {**os.environ, "CODEX_HOME": str(copy)}, str(tmp_path / "advisory"), str(tmp_path)
+        ),
     )
     calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     adapters.ask_codex("go", mode="advisory")
@@ -1585,36 +1606,43 @@ def test_quota_router_detaches_inherited_mcp_stdin(monkeypatch):
     endpoint even though it has not reached provider telemetry at all.
     """
     monkeypatch.setenv("HARDLINE_QUOTA_ROUTER_COMMAND_JSON", '["quota-router"]')
-    captured = {}
-
-    def fake_run(argv, **kwargs):
-        captured.update(argv=argv, kwargs=kwargs)
-        return _FakeCompleted(stdout='{"providers": {}}')
-
-    monkeypatch.setattr(adapters.subprocess, "run", fake_run)
+    calls = _capture_run(monkeypatch, _FakeCompleted(stdout='{"providers": {}}'))
 
     assert adapters._fetch_subscription_quota() == {"providers": {}}
-    assert captured["argv"] == ["quota-router"]
-    assert captured["kwargs"]["stdin"] is subprocess.DEVNULL
-    assert captured["kwargs"]["close_fds"] is True
+    assert calls[0]["cmd"] == ["quota-router"]
+    assert calls[0]["kwargs"]["stdin"] is subprocess.DEVNULL
 
 
-def test_quota_router_output_is_decoded_as_utf8_not_the_locale_codepage(monkeypatch):
-    """Windows decodes text=True as cp1252, where 0x8d is undefined: a UTF-8
-    collector emitting U+014D would crash the decode. Name the encoding."""
-    monkeypatch.setenv("HARDLINE_QUOTA_ROUTER_COMMAND_JSON", '["quota-router"]')
-    raw = '{"providers": {"note": "ō"}}'.encode("utf-8")
-
-    def fake_run(argv, **kwargs):
-        try:
-            text = raw.decode(kwargs.get("encoding") or "cp1252", kwargs.get("errors", "strict"))
-        except UnicodeDecodeError as exc:
-            raise AssertionError(f"the collector's output was decoded wrongly: {exc}")
-        return _FakeCompleted(stdout=text)
-
-    monkeypatch.setattr(adapters.subprocess, "run", fake_run)
-
-    assert adapters._fetch_subscription_quota() == {"providers": {"note": "ō"}}
+def test_a_collector_stopped_at_its_limit_takes_what_it_started_with_it(monkeypatch, tmp_path):
+    """On Windows ``subprocess.run`` waits, past its timeout, for every process
+    still holding the output: here with the Claude dispatch lock held, for as
+    long as the collector's own child ran."""
+    log = tmp_path / "beats"
+    child = (
+        "import sys, time\n"
+        "with open(sys.argv[1], 'a', buffering=1) as log:\n"
+        "    for _ in range(900):\n"
+        "        print('beat', file=log); time.sleep(0.1)\n"
+        "    print('done', file=log)\n"
+    )
+    collector = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}, sys.argv[1]])\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setenv(
+        "HARDLINE_QUOTA_ROUTER_COMMAND_JSON",
+        json.dumps([sys.executable, "-c", collector, str(log)]),
+    )
+    for limit in (2, 10, 60):  # longer only if the child had not started yet
+        monkeypatch.setenv("HARDLINE_QUOTA_ROUTER_TIMEOUT", str(limit))
+        with pytest.raises(RuntimeError, match=f"timeout after {limit}"):
+            adapters._fetch_subscription_quota()
+        if log.exists():
+            break
+    beats = log.read_text()
+    time.sleep(0.5)
+    assert log.read_text() == beats and "done" not in beats, "the collector's child ran on"
 
 
 def test_ask_claude_redirects_to_chatgpt_when_it_has_more_weekly_quota(monkeypatch):
@@ -1702,11 +1730,23 @@ def test_reserve_override_never_bypasses_exhausted_allowance(monkeypatch):
     assert "exhausted" in decision["reason"].lower()
 
 
-@pytest.mark.parametrize("malformed", [float("nan"), float("inf"), -1, 101])
-def test_reserve_override_rejects_malformed_numeric_telemetry(monkeypatch, malformed):
+@pytest.mark.parametrize(
+    ("remaining", "said"),
+    [
+        *((n, "finite percentages") for n in (float("nan"), float("inf"), -1, 101)),
+        # bool is an int: float(True) is 1.0, inside [0, 100], and once
+        # authorised spending the reserve as though 1% remained.
+        (True, "failing closed"),
+        (False, "failing closed"),
+        # float() raises OverflowError, which once escaped as an exception.
+        (10**400, "failing closed"),
+    ],
+    ids=["nan", "inf", "negative", "over", "true", "false", "unrepresentable"],
+)
+def test_reserve_override_never_bypasses_malformed_telemetry(monkeypatch, remaining, said):
     _enable_quota_router(
         monkeypatch,
-        _quota_snapshot(claude_remaining=malformed, chatgpt_remaining=86),
+        _quota_snapshot(claude_remaining=remaining, chatgpt_remaining=86),
     )
 
     decision = adapters._claude_quota_route(
@@ -1718,55 +1758,7 @@ def test_reserve_override_rejects_malformed_numeric_telemetry(monkeypatch, malfo
     assert decision["selected_provider"] is None
     assert decision["quota_status"] == "unavailable"
     assert decision["reserve_override"]["applied"] is False
-    assert "finite percentages" in decision["reason"]
-
-
-@pytest.mark.parametrize("boolish", [True, False])
-def test_reserve_override_rejects_boolean_telemetry(monkeypatch, boolish):
-    """``bool`` is a subclass of ``int``, so this passed every numeric check.
-
-    ``float(True)`` is ``1.0`` and lands inside [0, 100], so a snapshot
-    reporting ``true`` authorised spending the reserve as though 1% remained —
-    the opposite of the fail-closed handling malformed telemetry is documented
-    to get.
-    """
-    _enable_quota_router(
-        monkeypatch,
-        _quota_snapshot(claude_remaining=boolish, chatgpt_remaining=86),
-    )
-
-    decision = adapters._claude_quota_route(
-        require_claude=True,
-        override_claude_reserve=True,
-        override_reason="Owner approved this one review in the current task.",
-    )
-
-    assert decision["selected_provider"] is None
-    assert decision["quota_status"] == "unavailable"
-    assert decision["reserve_override"]["applied"] is False
-
-
-def test_reserve_override_survives_an_unrepresentable_number(monkeypatch):
-    """A valid JSON integer too large for a float must not escape as an exception.
-
-    ``float()`` raises OverflowError there, which was not in the fail-closed
-    branch — so ask_claude raised at the MCP level instead of returning the
-    structured refusal it documents.
-    """
-    _enable_quota_router(
-        monkeypatch,
-        _quota_snapshot(claude_remaining=10**400, chatgpt_remaining=86),
-    )
-
-    decision = adapters._claude_quota_route(
-        require_claude=True,
-        override_claude_reserve=True,
-        override_reason="Owner approved this one review in the current task.",
-    )
-
-    assert decision["selected_provider"] is None
-    assert decision["quota_status"] == "unavailable"
-    assert "failing closed" in decision["reason"]
+    assert said in decision["reason"]
 
 
 def test_required_claude_can_run_above_reserve_despite_chatgpt_headroom(monkeypatch):
@@ -1900,7 +1892,7 @@ def test_run_timing_survives_the_jsonl_parse(monkeypatch):
     _capture_run(monkeypatch, _FakeCompleted(stdout='{"type":"item.completed"}'))
     codex = adapters.ask_codex("go", effort="high")
     assert isinstance(codex["elapsed_s"], float)
-    assert codex["timeout_s"] == adapters._CODEX_TIMEOUT_S
+    assert codex["timeout_s"] == adapters._STREAMING_TIMEOUT_S
 
 
 def test_structured_runs_are_watched_and_the_plain_one_is_not(monkeypatch):
@@ -2407,22 +2399,47 @@ def test_failed_claude_job_reports_the_error_its_stream_gave(monkeypatch):
     assert out["actual_model"] == "fable-5.1"
 
 
-def test_nonzero_exit_with_a_clean_result_is_still_a_failure(monkeypatch):
-    """A result event that is not an error must not turn a nonzero exit into
-    ok: True. The reply Claude produced is kept, but as partial_reply."""
-    stdout = _claude_stream(
-        {"type": "system", "subtype": "init", "model": "m"},
-        {"type": "result", "subtype": "success", "is_error": False, "result": "done"},
-    )
+_DONE = pytest.mark.parametrize(
+    "agent, stdout",
+    [
+        ("claude", _claude_stream(
+            {"type": "system", "subtype": "init", "model": "m"},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "done"},
+        )),
+        ("codex", _codex_reply("done")),
+    ],
+    ids=["claude", "codex"],
+)
+
+
+@_DONE
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_parsed_result_says_a_cancel_could_not_reach_its_child(monkeypatch, agent, stdout, code):
+    """The run said so, and the parsed result that replaced it did not."""
+    _capture_run(monkeypatch, _FakeCompleted(stdout=stdout, returncode=code))
+
+    def unrecorded(pid):
+        raise RuntimeError("database is locked")
+
+    out = getattr(adapters, f"ask_{agent}")("review", effort="high", on_spawn=unrecorded)
+    assert out["ok"] is (code == 0)
+    assert out.get("child_recorded") is False
+    assert "could not have reached it" in out.get("warning", "")
+
+
+@_DONE
+def test_nonzero_exit_with_a_clean_result_is_still_a_failure(monkeypatch, agent, stdout):
+    """A completed turn must not turn a nonzero exit into ok: True. The reply
+    the agent produced is kept, but as partial_reply."""
     _capture_run(
         monkeypatch, _FakeCompleted(stdout=stdout, stderr="late crash", returncode=3)
     )
 
-    out = adapters.ask_claude("review", effort="high")
+    out = getattr(adapters, f"ask_{agent}")("review", effort="high")
 
     assert out["ok"] is False
     assert "reply" not in out
-    assert out["partial_reply"] == "done"
+    assert out.get("partial_reply") == "done"
     assert out["exit_code"] == 3
     assert "exit 3" in out["error"]
 

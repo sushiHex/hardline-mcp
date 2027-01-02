@@ -19,6 +19,13 @@ THREAD = "12345678-1234-1234-1234-123456789abc"
 OTHER = "12345678-1234-1234-1234-123456789def"
 
 
+def refuse(socket, request, code=-32001, message="Server overloaded; retry later."):
+    """Answer ``request`` with a JSON-RPC error; True tells FakeApp it is answered."""
+    error = {"code": code, "message": message}
+    socket.send(json.dumps({"id": request["id"], "error": error}))
+    return True
+
+
 class FakeApp:
     def __init__(self):
         self.status = "idle"
@@ -360,18 +367,7 @@ def test_empty_snapshot_rearms_after_lost_reply(wake, app, target, empty_status)
                 app.turns.append(request["params"])
                 return "close"
         if request["method"] == "thread/read" and app.status == "overloaded":
-            socket.send(
-                json.dumps(
-                    {
-                        "id": request["id"],
-                        "error": {
-                            "code": -32001,
-                            "message": "Server overloaded; retry later.",
-                        },
-                    }
-                )
-            )
-            return True
+            return refuse(socket, request)
 
     app.fault = fault
 
@@ -407,18 +403,7 @@ def test_overload_retries_due_notice_after_recovery(wake, app, target):
         if request["method"] == "turn/start":
             attempts.append(clock[0])
             if len(attempts) <= 2:
-                socket.send(
-                    json.dumps(
-                        {
-                            "id": request["id"],
-                            "error": {
-                                "code": -32001,
-                                "message": "Server overloaded; retry later.",
-                            },
-                        }
-                    )
-                )
-                return True
+                return refuse(socket, request)
 
     app.fault = overload
 
@@ -443,15 +428,7 @@ def test_definite_turn_rejection_leaves_no_submission_uncertainty(wake, app, tar
 
     def reject(request, socket):
         if request["method"] == "turn/start":
-            socket.send(
-                json.dumps(
-                    {
-                        "id": request["id"],
-                        "error": {"code": -32602, "message": "Invalid params"},
-                    }
-                )
-            )
-            return True
+            return refuse(socket, request, -32602, "Invalid params")
 
     app.fault = reject
     with pytest.raises(RuntimeError, match="Invalid params"):
@@ -470,18 +447,7 @@ def test_status_rejection_cannot_resolve_a_lost_submission(wake, app, target):
             app.turns.append(request["params"])
             return "close"
         if request["method"] == "thread/read" and app.turns:
-            socket.send(
-                json.dumps(
-                    {
-                        "id": request["id"],
-                        "error": {
-                            "code": -32001,
-                            "message": "Server overloaded; retry later.",
-                        },
-                    }
-                )
-            )
-            return True
+            return refuse(socket, request)
 
     app.fault = fault
     for _ in range(2):

@@ -22,6 +22,7 @@ import argparse
 import functools
 import json
 import re
+import socketserver
 import sqlite3
 import sys
 import threading
@@ -148,9 +149,9 @@ def _snapshot(db: Path, since: str) -> dict:
             "jobs": _rows(
                 conn,
                 "SELECT job_id, agent, requester, label, state, owner_pid, owner_key, child_pid,"
-                " created_at, started_at, finished_at FROM jobs"
+                " child_key, created_at, started_at, finished_at FROM jobs"
                 f" WHERE state IN ({marks}) OR finished_at >= ?"
-                " ORDER BY created_at DESC LIMIT ?",
+                " ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (*sorted(ACTIVE_STATES), since, JOBS_SHOWN),
             ),
         }
@@ -175,14 +176,16 @@ def state(
     unread = {r["recipient"]: r for r in read["unread"] or []}
 
     # A session whose process, or whose host, is the CLI a job spawned is an on-demand worker,
-    # not a session someone is sitting in.
-    spawned = {r["child_pid"] for r in read["jobs"] or [] if r["child_pid"]}
+    # not a session someone is sitting in. Matched with its creation key: a lost job keeps its
+    # child's pid, which a session started since may have been given. Without a key, no match.
+    spawned = {(r["child_pid"], r["child_key"]) for r in read["jobs"] or [] if r["child_key"]}
     held: dict = {}  # lane -> the best liveness any holder shows
     for row in read["sessions"] or []:
         verdict = _state(row, seen)  # the server and the host it is bound to, as sessions judges
         if verdict == DEAD:
             continue
-        temp = row["pid"] in spawned or row["host_pid"] in spawned
+        server, host = (row["pid"], row["process_key"]), (row["host_pid"], row["host_key"])
+        temp = server in spawned or host in spawned
         lane = held.setdefault(
             row["lane"],
             {"lane": row["lane"], "agent": row["agent"], "liveness": verdict, "temp": temp, "since": row["started_at"]},
@@ -274,7 +277,7 @@ def state(
         "traffic": traffic,
         "traffic_by": by_agent,
         "traffic_unanswered": pending,
-        "temporary": sorted(_clip(l["lane"]) for l in lanes if l["temp"]),
+        "temporary": sorted(l["lane"] for l in lanes if l["temp"]),
         "links": [
             {
                 "from": _clip(r["sender"]),
@@ -307,13 +310,8 @@ class _Shared:
             return made
 
 
-def _handler(db_path: Optional[Path], port: int) -> type:
+def _handler(db_path: Optional[Path]) -> type:
     shared = _Shared(db_path)
-    # A browser tab on another site can reach 127.0.0.1, and a rebound DNS name
-    # reaches it with that name in Host. Only the address this server was
-    # opened on is answered, and a cross-site Origin is refused outright.
-    hosts = {f"{HOST}:{port}", f"localhost:{port}"}
-    origins = {f"http://{h}" for h in hosts}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "hardline-dash"
@@ -339,6 +337,12 @@ def _handler(db_path: Optional[Path], port: int) -> type:
             self.wfile.write(body)
 
         def do_GET(self) -> None:
+            # A browser tab on another site can reach 127.0.0.1, and a rebound DNS name
+            # reaches it with that name in Host. Only the address this server was
+            # opened on is answered, and a cross-site Origin is refused outright.
+            port = self.server.server_address[1]
+            hosts = {f"{HOST}:{port}", f"localhost:{port}"}
+            origins = {f"http://{h}" for h in hosts}
             if self.headers.get("Host") not in hosts or self.headers.get("Origin", None) not in (None, *origins):
                 return self._send(403, b"forbidden", "text/plain")
             target = urlsplit(self.path)
@@ -363,14 +367,16 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False  # on Windows SO_REUSEADDR lets another process take the port
 
+    def server_bind(self):
+        # Not HTTPServer's: it looks the address up by name, which can take many seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
 
 def serve(db_path: Optional[Path] = None, port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
     """Bind and return the server (the caller runs it); ``port`` 0 picks a free one."""
     state(db_path)  # fail on a missing store before binding
-    server = _Server((HOST, port), _handler(db_path, port))
-    if port == 0:  # the handler must know the port it ended up on
-        server.RequestHandlerClass = _handler(db_path, server.server_address[1])
-    return server
+    return _Server((HOST, port), _handler(db_path))
 
 
 def main(argv: Optional[list[str]] = None) -> int:

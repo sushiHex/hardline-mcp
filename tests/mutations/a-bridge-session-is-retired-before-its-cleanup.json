@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "            del live[transport.mcp_session_id]  # before anything slow: a new request must be told 404\n",
+  "after": "",
+  "tests": [
+    "tests/test_bridge.py::test_a_call_lost_with_its_worker_is_an_error_not_an_invitation_to_repeat_it"
+  ]
+}

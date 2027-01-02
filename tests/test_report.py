@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 from collections import Counter
@@ -18,22 +19,11 @@ def _schema(db):
     return names
 
 
-@pytest.fixture
-def child():
-    proc = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
-    )
-    yield proc.pid, procid.process_key(proc.pid)
-    proc.kill()
-    proc.wait()
-
-
-def test_revisions_are_counted_per_running_process(tmp_path, child):
-    db = tmp_path / "mb.db"
+def test_revisions_are_counted_per_running_process(live, db):
     me = procid.current_identity()
     sessions.register(agent="codex", lanes=["codex:a", "codex:b"], db_path=db)
     sessions.record_revision("abc123", db_path=db)
-    pid, key = child
+    pid, key = live
     sessions.register(agent="codex", lane="codex:old", pid=pid, db_path=db)
     raw = sqlite3.connect(db)
     with raw:  # a dead registrant, and a stale revision for a reused pid
@@ -57,9 +47,7 @@ def test_revisions_are_counted_per_running_process(tmp_path, child):
     )
 
 
-def test_job_notices_are_classified_by_who_acked_them(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
-
+def test_job_notices_are_classified_by_who_acked_them(monkeypatch, db):
     def finished(owner):
         monkeypatch.setattr(jobs, "current_identity", lambda: owner)
         job = jobs.create(agent="codex", requester="claude:r", label=None, request={}, db_path=db)
@@ -127,14 +115,13 @@ def test_an_ack_with_no_conversation_is_unrecorded_not_a_mismatch(tmp_path, monk
 
 
 def test_records_acting_on_a_pid_alone_are_counted_as_their_consumers_judge_them(
-    tmp_path, child
+    live, db
 ):
     """A registration counts once per process, by its own token or its host's,
     unless either is shown dead; a job's owner or child only while unfinished."""
-    db = tmp_path / "mb.db"
     sessions.register(agent="codex", lane="codex:mine", db_path=db)
     me = procid.current_identity()
-    pid, key = child
+    pid, key = live
     gone = 2147483646
     raw = sqlite3.connect(db)
     with raw:
@@ -168,9 +155,8 @@ def test_records_acting_on_a_pid_alone_are_counted_as_their_consumers_judge_them
     assert report.report(db)["tokenless"] == {"processes": 2, "unfinished_jobs": 2, "children": 1}
 
 
-def test_any_body_is_free_text(tmp_path, monkeypatch):
+def test_any_body_is_free_text(monkeypatch, db):
     """A body is whatever a sender wrote: odd ones are skipped, never fatal."""
-    db = tmp_path / "mb.db"
     monkeypatch.setattr(jobs, "current_identity", lambda: (1, "owner"))
     job = jobs.create(agent="codex", requester="claude:r", label=None, request={}, db_path=db)
     for body in (
@@ -189,8 +175,7 @@ def test_any_body_is_free_text(tmp_path, monkeypatch):
     assert (got["same_instance"], got["other_instance"], got["unknown"]) == (0, 1, 0)
 
 
-def test_a_registry_missing_a_column_reads_unavailable_even_when_empty(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_registry_missing_a_column_reads_unavailable_even_when_empty(db):
     raw = sqlite3.connect(db)
     with raw:
         raw.executescript(mailbox._SCHEMA.replace("    process_key TEXT,\n    host_pid", "    host_pid"))
@@ -198,14 +183,13 @@ def test_a_registry_missing_a_column_reads_unavailable_even_when_empty(tmp_path)
     assert "no such column: process_key" in str(report.report(db)["processes"])
 
 
-def test_probes_run_once_per_identity_after_the_snapshot_closes(tmp_path, monkeypatch, child):
+def test_probes_run_once_per_identity_after_the_snapshot_closes(monkeypatch, live, db):
     """This process is a server, the host of both servers and a legacy writer:
     probed once. And no connection of the report's is open while it probes."""
-    db = tmp_path / "mb.db"
     me = procid.current_identity()
     host = {"host_pid": me[0], "host_key": me[1]}
     sessions.register(agent="codex", lane="codex:a", **host, db_path=db)
-    sessions.register(agent="codex", lane="codex:b", pid=child[0], **host, db_path=db)
+    sessions.register(agent="codex", lane="codex:b", pid=live[0], **host, db_path=db)
     raw = sqlite3.connect(db)
     with raw:
         raw.execute("CREATE TABLE sessions (pid INTEGER, lane TEXT, process_key TEXT)")
@@ -233,13 +217,12 @@ def test_probes_run_once_per_identity_after_the_snapshot_closes(tmp_path, monkey
     monkeypatch.setattr(report.sqlite3, "connect", tracked)
     monkeypatch.setattr(report, "instance_state", probe)
     report.report(db)
-    assert opened and set(probed) == {me, child} and set(probed.values()) == {1}
+    assert opened and set(probed) == {me, live} and set(probed.values()) == {1}
 
 
-def test_the_audit_never_writes(tmp_path):
+def test_the_audit_never_writes(tmp_path, db):
     """Built raw, not through mailbox: this process must not have initialized
     it, or an initializing open would find it cached and change nothing."""
-    db = tmp_path / "mb.db"
     raw = sqlite3.connect(db)
     with raw:  # a store an older revision built: none of the created-on-use tables
         raw.executescript(mailbox._SCHEMA)
@@ -267,8 +250,7 @@ def test_the_audit_never_writes(tmp_path):
     assert not missing.exists()
 
 
-def test_a_missing_table_reads_unavailable_not_zero(tmp_path):
-    db = tmp_path / "mb.db"
+def test_a_missing_table_reads_unavailable_not_zero(db):
     mailbox.send("a", "b", "c", db_path=db)
     raw = sqlite3.connect(db)
     with raw:
@@ -277,8 +259,7 @@ def test_a_missing_table_reads_unavailable_not_zero(tmp_path):
     assert "no such table: jobs" in report.report(db)["job_notices"]["unavailable"]
 
 
-def test_unread_mail_is_counted_by_recipient_and_held_or_not(tmp_path, monkeypatch):
-    db = tmp_path / "mb.db"
+def test_unread_mail_is_counted_by_recipient_and_held_or_not(monkeypatch, db):
     mailbox.send("x", "nobody", "creates the store", db_path=db)
     gone = 2147483646
     monkeypatch.setattr(
@@ -342,7 +323,7 @@ def test_unread_mail_is_counted_by_recipient_and_held_or_not(tmp_path, monkeypat
     assert mail["lanes_not_shown"] == mail["bare_not_shown"] == 0
 
 
-def test_mail_no_wake_got_read_is_listed_four_ways(tmp_path, monkeypatch):
+def test_mail_no_wake_got_read_is_listed_four_ways(monkeypatch, db):
     """Stalled on a receipt, unannounced by a free wake, never announced by a
     subagent's server, or unwatched: each past the grace, joined on the
     creation token, the dead never listed."""
@@ -351,7 +332,6 @@ def test_mail_no_wake_got_read_is_listed_four_ways(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
     ago = lambda minutes: mailbox._iso(now - timedelta(minutes=minutes))  # noqa: E731
     gone = 2147483646
-    db = tmp_path / "mb.db"
     mailbox.send("x", "nobody", "creates the store", db_path=db)
     monkeypatch.setattr(
         report, "instance_state", lambda pid, *_a, **_k: procid.DEAD if pid == gone else procid.ALIVE
@@ -409,13 +389,12 @@ def test_mail_no_wake_got_read_is_listed_four_ways(tmp_path, monkeypatch):
     assert (got.get("servers_with_facts"), got.get("servers_without_facts")) == (5, 3), got
 
 
-def test_a_stalled_codex_wake_shows_the_route_its_notice_took(tmp_path, monkeypatch):
+def test_a_stalled_codex_wake_shows_the_route_its_notice_took(monkeypatch, db):
     """A notice queued behind a running turn read as a failed wake: the entry
     names the last route and why, joined on the creation token."""
     from datetime import datetime, timedelta, timezone
 
     hour_ago = mailbox._iso(datetime.now(timezone.utc) - timedelta(minutes=60))
-    db = tmp_path / "mb.db"
     mailbox.send("x", "nobody", "creates the store", db_path=db)
     monkeypatch.setattr(report, "instance_state", lambda *_a, **_k: procid.ALIVE)
     raw = sqlite3.connect(db)
@@ -450,8 +429,7 @@ def test_a_stalled_codex_wake_shows_the_route_its_notice_took(tmp_path, monkeypa
     assert "last_route" not in by_pid[2], "another process's row"
 
 
-def test_unread_mail_lists_are_bounded_but_totals_are_whole(tmp_path):
-    db = tmp_path / "mb.db"
+def test_unread_mail_lists_are_bounded_but_totals_are_whole(db):
     for i in range(report.SAMPLE + 3):
         mailbox.send("a", f"claude:l{i:02}", "c", db_path=db)
     mail = report.report(db)["unread_mail"]
@@ -459,8 +437,7 @@ def test_unread_mail_lists_are_bounded_but_totals_are_whole(tmp_path):
     assert len(mail["lanes"]) == report.SAMPLE and mail["lanes_not_shown"] == 3
 
 
-def test_unread_mail_is_unavailable_without_the_session_table(tmp_path):
-    db = tmp_path / "mb.db"
+def test_unread_mail_is_unavailable_without_the_session_table(db):
     mailbox.send("a", "claude:b", "c", db_path=db)
     raw = sqlite3.connect(db)
     with raw:
@@ -469,8 +446,7 @@ def test_unread_mail_is_unavailable_without_the_session_table(tmp_path):
     assert "no such table: agent_sessions" in report.report(db)["unread_mail"]["unavailable"]
 
 
-def test_the_cli_prints_the_audit_of_the_named_store(tmp_path):
-    db = tmp_path / "mb.db"
+def test_the_cli_prints_the_audit_of_the_named_store(tmp_path, db):
     mailbox.send("a", "b", "c", db_path=db)
     run = subprocess.run(
         [sys.executable, "-m", "hardline_mcp.cli", "report", "--db", str(db)],
@@ -480,3 +456,71 @@ def test_the_cli_prints_the_audit_of_the_named_store(tmp_path):
     assert run.returncode == 0, run.stderr
     assert '"db_path": ' in run.stdout and "mb.db" in run.stdout
     assert not (tmp_path / "elsewhere.db").exists()
+
+
+def test_verdicts_are_counted_by_agent_and_model(db):
+    def job(result, model=None, verdict=None):
+        job_id = jobs.create(
+            agent="codex", requester="claude", label=None, request={"model": model}, db_path=db
+        )
+        jobs.mark_running(job_id, db_path=db)
+        jobs.finish(job_id, result=result, db_path=db)
+        if verdict:
+            jobs.rate(job_id, verdict, db_path=db)
+
+    job({"ok": True, "actual_model": "m"}, model="asked", verdict="changed")
+    job({"ok": True, "actual_model": "m"})
+    job({"ok": True, "actual_model": None}, model="m", verdict="wrong")
+    job({"ok": False}, model="m")
+    job({"ok": True}, verdict="confirmed")
+    jobs.create(agent="codex", requester="claude", label=None, request={}, db_path=db)
+    lost = jobs.create(
+        agent="codex", requester="claude", label=None, request={"model": "gone"}, db_path=db
+    )
+    with closing(sqlite3.connect(db)) as raw, raw:  # nobody has asked about it since
+        raw.execute("UPDATE jobs SET owner_key = 'another process' WHERE job_id = ?", (lost,))
+
+    def entry(model, source, completed, changed, confirmed, wrong, not_completed):
+        return {
+            "agent": "codex",
+            "model": model,
+            "model_source": source,
+            "completed": completed,
+            "changed": changed,
+            "confirmed": confirmed,
+            "wrong": wrong,
+            "not_completed": not_completed,
+        }
+
+    assert report.report(db)["verdicts"] == [
+        entry(None, "unknown", 1, 0, 1, 0, 0),
+        entry("gone", "requested", 0, 0, 0, 0, 1),
+        entry("m", "reported", 2, 1, 0, 0, 0),
+        entry("m", "requested", 1, 0, 0, 1, 1),
+    ]
+
+
+def test_verdicts_on_a_store_without_the_column_are_zero(tmp_path):
+    db = tmp_path / "old.db"
+    raw = sqlite3.connect(db)
+    with raw:
+        raw.execute(
+            "CREATE TABLE jobs (agent TEXT, state TEXT, request TEXT, result TEXT,"
+            " owner_pid INTEGER, owner_key TEXT)"
+        )
+        raw.execute("INSERT INTO jobs VALUES ('codex', 'completed', '{}', NULL, 1, 'k')")
+    raw.close()
+
+    got = report.report(db)["verdicts"]
+    assert got == [
+        {
+            "agent": "codex",
+            "model": None,
+            "model_source": "unknown",
+            "completed": 1,
+            "changed": 0,
+            "confirmed": 0,
+            "wrong": 0,
+            "not_completed": 0,
+        }
+    ]

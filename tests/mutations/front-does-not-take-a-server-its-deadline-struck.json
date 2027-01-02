@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/front.py",
+  "before": "                if late or not self.terms or _terms(answer) != self.terms:\n",
+  "after": "                if not self.terms or _terms(answer) != self.terms:\n",
+  "tests": [
+    "tests/test_front.py::test_a_new_server_that_answers_as_its_time_runs_out_is_not_taken"
+  ]
+}

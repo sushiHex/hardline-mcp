@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "            \"unread\": sum(e[\"unread\"] for e in left_out),\n",
+  "after": "            \"unread\": sum(e[\"unread\"] for e in observed),\n",
+  "tests": [
+    "tests/test_sessions.py::test_list_agents_counts_the_old_names_it_leaves_out"
+  ]
+}

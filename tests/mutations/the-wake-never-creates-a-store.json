@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/mailbox.py",
+  "before": "                    db.as_uri() + \"?mode=ro\", uri=True, timeout=0.25, check_same_thread=False\n",
+  "after": "                    db.as_uri() + \"?mode=rwc\", uri=True, timeout=0.25, check_same_thread=False\n",
+  "tests": [
+    "tests/test_mailbox.py::test_a_store_that_vanishes_as_a_wake_opens_it_is_not_created"
+  ]
+}

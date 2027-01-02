@@ -5,29 +5,55 @@ delegate work through [MCP](https://modelcontextprotocol.io). Each client runs
 its own server; all share one SQLite mailbox. Messages survive disconnected
 sessions and restarts.
 
+<img src="docs/images/demo.gif" alt="Claude asks Codex to review cart.py in the background and goes idle. Five and a half minutes later Codex's answer wakes it, and Claude reports the bug on line 5: quantities are ignored.">
+
+Claude hands Codex a review and stops. When the answer arrives, Hardline wakes
+Claude to read it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dash-dark.png">
+  <img src="docs/images/dash-light.png" alt="The hardline dashboard: a board of which Claude, Codex and Hermes sessions call each other, call volume over the last hour, active lines, a roundtable in progress, reviews, and the latest calls.">
+</picture>
+
+`hardline-mcp dash` shows this page live in your browser (example data).
+
 ## Get started
 
-Use **Python 3.10+**. Agent CLIs are needed for delegated work and CLI delivery;
-mailbox messaging only needs connected MCP clients.
+Agent CLIs are needed for delegated work and CLI delivery; mailbox messaging
+only needs connected MCP clients. Install with
+[uv](https://docs.astral.sh/uv/getting-started/installation/), which also finds
+or downloads a suitable Python (3.10+):
+
+```sh
+uv tool install hardline-mcp
+uv tool dir --bin
+```
+
+The second command prints the folder that holds the `hardline-mcp` executable.
+For `watch-codex`, install `"hardline-mcp[codex-watch]"` instead. To upgrade,
+run `uv tool upgrade hardline-mcp`; on Windows, close your agent clients first.
+
+To work on Hardline, install a clone instead:
 
 ```sh
 git clone https://github.com/sushiHex/hardline-mcp.git
 cd hardline-mcp
 python -m venv .venv
-```
-
-Activate with `source .venv/bin/activate` on macOS/Linux or
-`.\.venv\Scripts\Activate.ps1` in PowerShell, then install:
-
-```sh
+# Activate: source .venv/bin/activate, or .\.venv\Scripts\Activate.ps1
 python -m pip install -e .
 ```
 
+After a pull, a Claude Code session on the clone moves to the new code by itself
+once it is idle
+([how](docs/session-continuity.md#a-server-that-is-replaced-while-you-work)).
+Reconnect the others.
+
 ### Connect your clients
 
-Use the **absolute path** to the installed executable: `.venv/bin/hardline-mcp`
-on macOS/Linux or `.venv/Scripts/hardline-mcp.exe` on Windows. Replace the
-placeholder below with that path.
+Use the **absolute path** to the installed executable: `hardline-mcp`
+(`hardline-mcp.exe` on Windows) in the folder printed above, or
+`.venv/bin/hardline-mcp` (`.venv/Scripts/hardline-mcp.exe`) in a clone. Replace
+the placeholder below with that path.
 
 **Claude Code:**
 
@@ -43,6 +69,9 @@ command = '/absolute/path/to/hardline-mcp'
 args = []
 ```
 
+Codex does not relaunch a server whose connection broke. On Windows,
+[the Codex bridge](docs/codex-bridge.md) lets it reconnect by itself.
+
 **Hermes:** add to `~/.hermes/config.yaml`:
 
 ```yaml
@@ -53,7 +82,7 @@ mcp_servers:
 ```
 
 Reconnect the clients after registration. Ask each agent to call `server_info()`
-to check `code_revision` and `db_path`. Clients share
+to check `version` and `db_path`. Clients share
 `~/.cache/hardline-mcp/mailbox.db` by default; set `HARDLINE_DB` in each server's
 environment to use another shared file. Running `hardline-mcp` without a client
 waits for MCP input over stdio.
@@ -92,16 +121,13 @@ lists registered destinations. Check each session's `liveness` and any
   address; do not invent a session identifier.
 - `codex` is a shared mailbox. Any reader can consume its messages; it does not
   deliver a separate copy to every Codex session.
-- Codex uses `codex:<full-thread-uuid>` after a verified SessionStart hook or
-  the first tool call with top-level thread metadata. An idle tab without
-  either has no automatic address. A resume keeps it and a fork gets its own.
-  A live or unverifiable holder blocks takeover.
-- Use `register_session` for a memorable role. Codex retains the default for
-  replies and async results. A fixed `HARDLINE_AGENT_LABEL` overrides the
-  automatic address, so setting the same label in several sessions makes
-  them compete for one mailbox. UUID labels are reserved under `codex:`.
-  See [Codex upgrade and compatibility](docs/session-continuity.md#codex-upgrade-and-compatibility)
-  before sharing a store with existing installations.
+- A Codex session's address is `codex:<its thread id>`, from its first hardline
+  call on. A reconnect or resume keeps it, a fork or a subagent gets its own. See
+  [session continuity](docs/session-continuity.md#a-codex-sessions-address-is-its-thread).
+- Other recognized hosts register automatically. Use `register_session` for a
+  memorable role or when identity cannot be inferred. A live or unverifiable
+  holder blocks takeover; changing your name retains your earlier lanes until
+  released.
 - After a relaunch or `/mcp` reconnect, a Claude Code conversation gets its own
   lane back by itself, once the old server has exited. Names it claimed are not
   taken back for it: `list_agents().you.previously_held` lists them with their
@@ -170,7 +196,8 @@ A running session is woken when its lanes get mail; the agent then calls
   preview but needs the development-channels flag. A Monitor you arm is the
   last resort.
 - **Codex:** woken through `codex queue` once its top-level thread has made a
-  Hardline call.
+  Hardline call, or from its first turn with a `SessionStart` hook. A busy
+  turn that called Hardline gets the notice steered into it instead.
 
 `list_agents().you` reports the `transport` in use and whether wakes are being
 receipted (`delivery`). Allowlist `inbox` and `ack` so a woken turn does not
@@ -201,6 +228,7 @@ The client's MCP tool schema supplies arguments and defaults.
 | `job_status`, `job_result` | Track a job and retrieve its answer. |
 | `job_cancel` | Cancel a job. |
 | `list_jobs` | Find recent or active jobs. |
+| `session_start` | For Codex's `SessionStart` hook only, not for models: arms the wake at a session's first turn ([setup](docs/codex-queue-wake.md#pinned-at-the-first-turn-the-sessionstart-hook)). |
 
 ## Command line
 
@@ -209,10 +237,12 @@ need no MCP client:
 
 | Command | Purpose |
 | --- | --- |
+| `hardline-mcp serve` | Serve MCP from this one process, which never replaces itself: register `args = ["serve"]` to turn self-update off. |
 | `hardline-mcp watch` | Level-triggered observer of unread mail, for a Claude Monitor. `server_info()` gives the exact arguments. |
 | `hardline-mcp watch-codex` | Forward the same observations to a bound Codex app-server thread (needs `.[codex-watch]`). |
 | `hardline-mcp dash [--db PATH] [--port N]` | A live, one-screen page on `127.0.0.1:8765` for a human: who talks to whom, active and idle sessions, unanswered mail, call volume, reviews and playbook plays, over the last 15 minutes, hour or 6 hours. Metadata only (no message body or job text), read-only. |
-| `hardline-mcp report [--db PATH]` | Read-only audit of a store: which revisions the registered servers run, unread mail by lane, and who acknowledged each job notice. |
+| `hardline-mcp bridge [--install]` | Serve Codex over loopback HTTP, which it reconnects to by itself. `--install` runs it as a Windows task. See [the Codex bridge](docs/codex-bridge.md). |
+| `hardline-mcp report [--db PATH]` | Read-only audit of a store: which revisions the registered servers run, unread mail by lane, who acknowledged each job notice, how each Codex wake routed its notices, verdicts on finished jobs per agent and model, and which live servers' wakes have stalled. |
 
 ## Skills
 
@@ -251,3 +281,6 @@ See [Repository Guidelines](AGENTS.md) for contributor conventions and
 
 MIT. See [LICENSE](LICENSE). Companion project:
 [vram-mcp](https://github.com/sushiHex/vram-mcp).
+
+<!-- Proof of ownership for the official MCP registry, which reads it on PyPI.
+mcp-name: io.github.sushiHex/hardline-mcp -->

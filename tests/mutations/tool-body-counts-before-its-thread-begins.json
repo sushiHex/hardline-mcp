@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    with _at_work():\n        return await anyio.to_thread.run_sync(\n            functools.partial(fn, *args, **kwargs), limiter=limiter\n",
+  "after": "    with contextlib.nullcontext():\n        return await anyio.to_thread.run_sync(\n            _at_work()(functools.partial(fn, *args, **kwargs)), limiter=limiter\n",
+  "tests": [
+    "tests/test_front.py::test_a_tool_body_counts_before_its_thread_begins"
+  ]
+}

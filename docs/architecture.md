@@ -6,8 +6,8 @@ decisions behind the current [messaging and job contracts](messaging.md).
 
 ## The process model, which explains most of the rest
 
-There is no daemon. Every agent session spawns its **own** hardline server over
-stdio, so on a working machine ~20 of them run at once against a single SQLite
+There is no daemon that hardline depends on. Every agent session has its **own** hardline server over
+stdio (behind [the Codex bridge](codex-bridge.md), the bridge spawns it on the session's behalf), so on a working machine ~20 of them run at once against a single SQLite
 file, coordinating only through that file.
 
 Two consequences that shape everything:
@@ -18,17 +18,20 @@ launching host identities, so a surviving MCP child cannot keep a departed
 host's lanes alive. Explicit declarations support hosts that cannot be inferred.
 
 **It is an editable install, so several code revisions run at once.** A process
-runs whatever the tree said when it *spawned* — forever. Nothing restarts the
-fleet together. Any schema change is therefore a change to a store that older
+runs whatever the tree said when it *spawned* — forever. An idle Claude Code
+session's server is [replaced](session-continuity.md#a-server-that-is-replaced-while-you-work)
+when its branch moves; a busy one's, a Codex one's and one from before that are not,
+and nothing restarts the fleet together. Any schema change is therefore a change to a store that older
 code is still reading and writing, and no coordinated migration is possible.
 
 Schema version 5 adds nullable `jobs.owner_key` and
 `agent_sessions.host_pid`/`host_key`. Existing rows and older writers remain
-compatible; readers account for missing tokens and host bindings. Version 6
-adds `push_delivery`, which is also created on first use because a store
-rebuilt by older code will not be re-initialized by a running newer process.
-Any initializer overwrites `meta.schema_version` with its own constant, so
-readers detect tables rather than trusting the number.
+compatible; readers account for missing tokens and host bindings. Later
+versions add tables. A store rebuilt by older code lacks them while a running
+newer process still takes it as initialized, so `mailbox._connect` checks each
+connection for every table and added column, and initializes again when one is
+missing (#67). Any initializer overwrites `meta.schema_version` with its own
+constant, so the check names tables and columns rather than trusting the number.
 
 ## Three tables, three questions
 
@@ -68,8 +71,9 @@ lane instead where a relaunch derives it again (see the mitigations under
 stable instance addresses below).
 
 **Where identity comes from**, in order: an explicit `HARDLINE_AGENT_LABEL`
-pin, then a session id the host supplied, then the process that spawned this
-one. A runtime claim selects the current name. For hosts without a session ID,
+pin, then a thread or session id the host supplied (Codex names its thread in
+each call, so from the first one on), then the process that spawned this one. A
+runtime claim selects the current name. For hosts without a session ID,
 one verified ancestry snapshot supplies the launcher identity and recognized
 agent name together. Cached identities prevent reparenting from changing the
 session's address or lifetime binding.
@@ -254,9 +258,9 @@ Mitigations short of a migration, both built (2026-10-13):
   pending claim's grant has no caller to return to; its backlog arrives as
   mail and wakes the session.
 - **Address new completions to the derived lane rather than the latest role,
-  where a relaunch derives it again:** a `HARDLINE_AGENT_LABEL` pin or a
-  Claude conversation id (`server._result_lane`). Every current reader holds
-  that lane. A parent-derived lane (Codex, Hermes) ends with its launcher,
+  where a relaunch derives it again:** a `HARDLINE_AGENT_LABEL` pin, a
+  Claude conversation id or a Codex thread id (`server._result_lane`). Every
+  current reader holds that lane. A parent-derived lane ends with its launcher,
   while a claimed name can be claimed again after a restart, so there the
   claim stays the address. The derived lane is preferred only while this
   process holds it uncontested. I first argued that check was redundant,
@@ -303,6 +307,18 @@ Reopen on either event:
 Building it then needs, proven in wire-level tests (Astra): registration
 complete before the first call can dispatch work; subagent dispatch;
 overlapping servers and retries; refusal of a conflicting thread.
+
+**The first event has happened (read 2026-12-23).** Three job notices (one from
+2026-11-02, two from 2026-11-18) are unread on parent-derived `codex:` lanes
+nobody holds, and the servers that owned those jobs are dead. They are the small
+part: 121 unread messages sit on 52 such lanes. For 117 of them, exactly one
+top-level Codex thread in that folder started before the message and was still
+active after it, so the conversation most likely went on under a new lane
+(matched by folder and time, not proven for each message). Claimed names do come
+back (#100), but most of these sessions never claimed one. So a Codex session's
+address is now its thread id (#145; "A Codex session's address is its thread" in
+`docs/session-continuity.md`). It is reproducible, not immutable, as the review
+said: the ownership rule still decides which server holds it.
 
 The narrower piece that needs no format change, registering a parent-derived
 lane at its first call rather than at startup (#109), was reviewed the same
@@ -418,7 +434,7 @@ lane's holders at send time:
 - **A `conversation` column on `agent_sessions` was dropped.** A store an older
   revision rebuilds under a process that cached its initialization lacks added
   columns, so registration would fail; the existing host columns already do
-  (#67). Acks go in a table created on use inside the acking transaction.
+  (#67). Acks go in a table of their own.
 - **Not adopted: an explicit job-id column.** The notice body carries the job id.
 
 **A model name says which tool serves it (2026-10-13).** A Codex session told

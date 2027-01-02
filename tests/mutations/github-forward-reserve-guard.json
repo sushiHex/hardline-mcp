@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/server.py",
-  "before": "            on_spawn=on_spawn,\n            github=github,\n",
-  "after": "            on_spawn=on_spawn,\n",
+  "before": "        result = dict(adapters.ask_claude(prompt, **ask_kwargs))\n",
+  "after": "        ask_kwargs.pop(\"github\", None)\n        result = dict(adapters.ask_claude(prompt, **ask_kwargs))\n",
   "tests": [
     "tests/test_github_forwarding.py::test_the_reserve_guard_forwards_github"
   ]

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    await _in_thread(_fulfil_pending)\n    observed = await _in_thread(mailbox.recipients)\n",
+  "after": "    await _in_thread(_regain_lanes)\n    observed = await _in_thread(mailbox.recipients)\n",
+  "tests": [
+    "tests/test_thread_names.py::test_restoration_runs_on_no_tool_path"
+  ]
+}

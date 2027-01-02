@@ -4,6 +4,6 @@
   "after": "        argv += [\"-a\", \"never\"]\n",
   "tests": [
     "tests/test_adapters.py::test_mxc_write_pins_the_workspace_profile",
-    "tests/test_adapters.py::test_ask_codex_write_still_gets_workspace_write"
+    "tests/test_adapters.py::test_ask_codex_write_adds_workspace_write_sandbox"
   ]
 }

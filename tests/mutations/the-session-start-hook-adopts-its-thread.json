@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        await _in_thread(_announce_self)\n        await _in_thread(_restore_pending,",
+  "after": "        await _in_thread(_restore_pending,",
+  "tests": [
+    "tests/test_codex_binding.py::test_the_hook_alone_gives_a_session_its_address"
+  ]
+}

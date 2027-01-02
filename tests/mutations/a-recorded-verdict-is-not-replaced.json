@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/jobs.py",
+  "before": "            elif row[\"verdict\"] not in (None, verdict):\n",
+  "after": "            elif False:\n",
+  "tests": [
+    "tests/test_jobs.py::test_a_completed_job_is_rated_once"
+  ]
+}

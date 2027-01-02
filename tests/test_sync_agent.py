@@ -30,14 +30,15 @@ class _Worker:
 
     def __init__(self, pid=None):
         self.pid, self.release, self.spawned = pid, threading.Event(), threading.Event()
-        self.claimed, self.kwargs = None, {}
+        self.claimed, self.kwargs, self.returned = None, {}, False
 
     def __call__(self, prompt, **kwargs):
         self.kwargs = kwargs
         if self.pid is not None and kwargs.get("on_spawn"):
             self.claimed = kwargs["on_spawn"](self.pid)
         self.spawned.set()
-        self.release.wait(60)
+        self.release.wait(20)
+        self.returned = True
         return {"ok": True, "reply": "late"}
 
 
@@ -51,10 +52,9 @@ async def _cancel_once_spawned(worker, fn=None):
 @pytest.mark.anyio
 async def test_a_cancelled_call_kills_the_child_it_spawned(sleeper):
     worker = _Worker(sleeper.pid)
-    started = time.monotonic()
     try:
         await _cancel_once_spawned(worker)
-        assert time.monotonic() - started < 20, "the cancel waited for the worker"
+        assert not worker.returned, "the cancel waited for the worker"
         deadline = time.monotonic() + 30
         while sleeper.poll() is None and time.monotonic() < deadline:
             time.sleep(0.2)

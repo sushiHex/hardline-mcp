@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "        env, cwd = dict(os.environ), workdir",
-  "after": "        env, cwd = dict(os.environ), None",
+  "before": "    env, neutral_root, cwd = None, None, workdir\n",
+  "after": "    env, neutral_root, cwd = None, None, None\n",
   "tests": [
     "tests/test_model_resolution.py::test_catalog_is_the_refreshed_one_from_the_launched_codex"
   ]

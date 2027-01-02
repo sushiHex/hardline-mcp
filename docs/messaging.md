@@ -14,7 +14,8 @@ Call `list_agents()` before addressing another session:
 | `agents` | Supported agent names: `claude`, `hermes`, `codex`. |
 | `you` | Your inferred or declared identity and session lanes; `previously_held` lists names this conversation held in an earlier hardline process. |
 | `live_sessions` | Registered sessions not known to be dead; inspect `liveness`. |
-| `observed_recipients`, `observed_senders` | Names seen in message history, including departed sessions. |
+| `observed_recipients`, `observed_senders` | Names seen in message history: bare names, names a registered session holds, and names with a message in the last 7 days. `list_agents(history=true)` lists every name. |
+| `observed_omitted` | How many older names were left out, and how much unread mail they hold. Absent when none were. |
 | `contested_lanes`, `registration_warning` | Ownership conflicts or a failure to register this server. |
 
 A bare recipient such as `codex` is shared: the first consuming reader can
@@ -49,12 +50,11 @@ from the host or `HARDLINE_AGENT`. Recognized Claude, Codex, and Hermes launcher
 can supply identity automatically. Unknown hosts can declare it explicitly.
 
 Automatic lane selection prefers `HARDLINE_AGENT_LABEL`, then a host session
-ID, then a parent process identity. A runtime claim selects the current name.
+ID (for Codex the thread's, from its first call on), then a parent process
+identity. A runtime claim selects the current name.
 For a fixed role across reconnects, configure both `HARDLINE_AGENT` and
 `HARDLINE_AGENT_LABEL` in that client's server environment. Give concurrent
-sessions distinct labels. A Codex session should claim its label before
-dispatching async work: until then results are addressed to its
-parent-derived lane, which a reconnect does not derive again (#90).
+sessions distinct labels.
 
 Claims and automatic registration use the same atomic ownership check. A
 foreign holder whose liveness is `alive` or `unknown` blocks acquisition, as
@@ -176,7 +176,8 @@ sender or recipient. Inbox responses also include `first_message_id`,
 tool's options plus `from_agent` and an optional correlation `label`. Pass your
 bare agent name; the receipt's `lane` records the completion destination selected
 at acceptance. That's the session's derived lane where a relaunch derives it
-again (a `HARDLINE_AGENT_LABEL` pin or a Claude conversation id), so a result
+again (a `HARDLINE_AGENT_LABEL` pin, a Claude conversation id or a Codex
+thread id), so a result
 outlives a relaunch and is never left at a released claim; otherwise it's the
 session's current name. A `label` may be reused; the returned `job_id`
 identifies one run.
@@ -202,6 +203,22 @@ in one SQLite transaction. The notice includes `job_id`, terminal `state`, and
 details. Repeated completion does not duplicate notices. The notice sender
 records the provider that ran, including `codex` after Claude quota redirection.
 
+`job_result(job_id=..., verdict=...)` records whether a completed answer was
+useful, after you have checked and acted on it:
+
+| Verdict | Meaning |
+| --- | --- |
+| `changed` | It led to a change you verified. |
+| `confirmed` | It checked out and changed nothing. |
+| `wrong` | Its main claim did not hold when you checked. |
+
+It returns only `ok`, `job_id` and `verdict`. It is refused for an unknown or
+unfinished job, a job that did not complete, a session that does not hold the
+requesting lane (a bare name is shared, as for `ack`), and a verdict different
+from the one already recorded; repeating it is harmless. An unrated completed
+job's result carries a `rate` reminder, a rated one its `verdict`. Leaving a job unrated is fine. `hardline-mcp report` counts the
+verdicts per agent and model.
+
 The job record survives a server restart; execution does not resume
 automatically. Poll `job_status` when waiting for a particular run, even if no
 notice arrives. `list_jobs(active_only=True)` finds work still in flight.
@@ -225,8 +242,8 @@ changing concurrency or timeout budgets.
 A Codex or Claude run that exits nonzero reports the agent's own account when
 its stream has one: Codex's `turn.failed`, or Claude's `result` event (a model
 Claude Code refuses to serve, say). The run's error, `exit N` plus any stderr,
-is then kept as `process_error`, and an answer Claude produced as
-`partial_reply`. Output with no such event comes back as a bounded
+is then kept as `process_error`. An answer the agent had finished is
+`partial_reply`, under the run's own error. Output with no such event comes back as a bounded
 `raw_excerpt`, never inside `error`. `stdin_shortfall` says the child did not
 take all of its input.
 

@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/sessions.py",
-  "before": "                            \" WHERE pid = ? AND lane = ? AND process_key IS ?\",",
-  "after": "                            \" WHERE pid = ? AND lane = ? AND process_key = ?\",",
+  "before": "\"UPDATE agent_sessions SET seq = ? WHERE pid = ? AND lane = ? AND process_key IS ?\",\n        [(i, pid, lane, key) for",
+  "after": "\"UPDATE agent_sessions SET seq = ? WHERE pid = ? AND lane = ? AND process_key = ?\",\n        [(i, pid, lane, key) for",
   "tests": [
     "tests/test_sessions.py::test_a_process_without_a_token_reranks_its_own_rows"
   ]

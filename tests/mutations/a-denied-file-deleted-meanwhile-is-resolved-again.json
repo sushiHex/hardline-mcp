@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "        if \"\\\\$Extend\\\\$Deleted\" not in real:\n            break\n",
+  "after": "        break\n",
+  "tests": [
+    "tests/test_adapters.py::test_a_file_deleted_while_resolved_is_resolved_again"
+  ]
+}

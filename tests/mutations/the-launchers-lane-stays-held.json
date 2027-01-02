@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "                thread, [d for d in derived[:-1] if f\"{agent}:{d}\" not in contested]\n",
+  "after": "                thread, []\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_call_that_names_no_thread_uses_the_launchers_lane[none]",
+    "tests/test_codex_binding.py::test_parallel_first_calls_inbox_and_results[desktop]"
+  ]
+}

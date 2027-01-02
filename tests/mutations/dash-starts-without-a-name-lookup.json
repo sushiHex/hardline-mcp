@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/dash.py",
+  "before": "        socketserver.TCPServer.server_bind(self)\n",
+  "after": "        super().server_bind()\n",
+  "tests": [
+    "tests/test_dash.py::test_starting_looks_no_name_up"
+  ]
+}

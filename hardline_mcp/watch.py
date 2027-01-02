@@ -299,7 +299,7 @@ def stopping():
 
 def launch_info(agent: str | None) -> dict:
     """Describe this server's observer; neither start it nor touch its store."""
-    key = procid.process_key(os.getpid())
+    pid, key = procid.current_identity()
     if not agent or not key:
         return {
             "argv": None,
@@ -315,7 +315,7 @@ def launch_info(agent: str | None) -> dict:
             "--agent",
             agent,
             "--owner-pid",
-            str(os.getpid()),
+            str(pid),
             "--owner-key",
             key,
         ]

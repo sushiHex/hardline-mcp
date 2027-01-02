@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    if not fronted:  # the row names the front, whichever server behind it ends\n",
+  "after": "    if True:\n",
+  "tests": [
+    "tests/test_front.py::test_a_server_behind_a_front_never_gives_up_its_row[True]"
+  ]
+}

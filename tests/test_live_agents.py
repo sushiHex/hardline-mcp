@@ -27,7 +27,6 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-import json
 from pathlib import Path
 
 import anyio
@@ -36,6 +35,7 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from hardline_mcp import adapters
+from test_headless_mcp import _tool_dict
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("HARDLINE_LIVE_TESTS"),
@@ -73,11 +73,6 @@ def test_live_ask_reaches_real_agent(agent):
     )
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 @pytest.mark.anyio
 async def test_live_claude_model_and_effort_over_mcp():
     """Real E2E: MCP schema -> server -> Claude CLI -> Fable subscription."""
@@ -106,18 +101,7 @@ async def test_live_claude_model_and_effort_over_mcp():
                     },
                 )
 
-    payload = response.structuredContent
-    if payload is None:
-        text = next(
-            (
-                getattr(block, "text", None)
-                for block in response.content
-                if getattr(block, "text", None)
-            ),
-            None,
-        )
-        assert text is not None, response
-        payload = json.loads(text)
+    payload = _tool_dict(response)
     assert payload["ok"] is True, payload.get("error")
     assert token in payload["reply"]
     assert payload["requested_model"] == "fable"
@@ -175,18 +159,7 @@ async def test_live_codex_model_effort_and_advisory_over_mcp(tmp_path):
                     },
                 )
 
-    payload = response.structuredContent
-    if payload is None:
-        text = next(
-            (
-                getattr(block, "text", None)
-                for block in response.content
-                if getattr(block, "text", None)
-            ),
-            None,
-        )
-        assert text is not None, response
-        payload = json.loads(text)
+    payload = _tool_dict(response)
     assert payload["ok"] is True, payload.get("error")
     assert token in payload["reply"]
     assert global_sentinel not in payload["reply"]

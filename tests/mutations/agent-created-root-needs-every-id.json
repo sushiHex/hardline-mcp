@@ -1,0 +1,13 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "        return None not in ids\n",
+  "after": "        return True\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_created_thread_requires_consistent_inner_and_outer_ids[None-sessionId]",
+    "tests/test_codex_binding.py::test_created_thread_requires_consistent_inner_and_outer_ids[None-thread_id]",
+    "tests/test_codex_binding.py::test_created_thread_requires_consistent_inner_and_outer_ids[None-session_id]",
+    "tests/test_codex_binding.py::test_created_thread_requires_consistent_inner_and_outer_ids[missing-sessionId]",
+    "tests/test_codex_binding.py::test_created_thread_requires_consistent_inner_and_outer_ids[missing-thread_id]",
+    "tests/test_codex_binding.py::test_created_thread_requires_consistent_inner_and_outer_ids[missing-session_id]"
+  ]
+}

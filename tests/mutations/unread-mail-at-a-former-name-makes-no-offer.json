@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "    names = (*adapters.owned_recipients(), *channel.held_before())\n",
+  "after": "    names = adapters.owned_recipients()\n",
+  "tests": [
+    "tests/test_front.py::test_unread_mail_keeps_the_server[claude:before]"
+  ]
+}

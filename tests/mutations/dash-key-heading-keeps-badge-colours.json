@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/dash.html",
+  "before": "h2 > .ic {",
+  "after": "h2 .ic {",
+  "tests": [
+    "tests/test_dash.py::test_a_heading_colours_its_own_icon_not_the_badges_in_it"
+  ]
+}

@@ -6,33 +6,12 @@ and when the subagent ended they were stranded; the Claude sender had been
 told only ``recipient_delivery: "unknown"``.
 """
 
-import sqlite3
-from contextlib import closing
-
 import anyio
 import pytest
 
-from hardline_mcp import codex_queue, delivery, mailbox, procid, server
+from hardline_mcp import codex_queue, delivery, mailbox, server
 from test_codex_queue import OTHER, Queue, Steer, call, codex, lane, meta  # noqa: F401 - fixture
-
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-def _route_row() -> dict:
-    """This process's ``codex_routes`` row as stored, or nothing."""
-    pid, key = procid.current_identity()
-    with closing(sqlite3.connect(mailbox._resolve_db(None))) as conn:
-        conn.row_factory = sqlite3.Row
-        try:
-            row = conn.execute(
-                "SELECT * FROM codex_routes WHERE pid = ? AND process_key = ?", (pid, key)
-            ).fetchone()
-        except sqlite3.OperationalError:
-            row = None
-    return dict(row) if row is not None else {}
+from test_codex_route_facts import facts
 
 
 async def _until(check, timeout=5.0):
@@ -47,8 +26,8 @@ async def test_a_sender_is_told_a_subagents_wake_is_not_armed(lane):
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, Queue())
         await call(wire, thread=OTHER, source="subagent")
-        await _until(lambda: _route_row().get("last_route") == delivery.NOT_TOP_LEVEL)
-        assert _route_row().get("last_route_reason") == "thread_source 'subagent'"
+        await _until(lambda: facts().get("last_route") == delivery.NOT_TOP_LEVEL)
+        assert facts().get("last_route_reason") == "thread_source 'subagent'"
         sent = await server.send(from_agent="claude", to_agent=lane, message="hi")
         assert sent["recipient_delivery"] == "not_top_level"
         note = sent.get("recipient_note") or ""
@@ -78,6 +57,13 @@ def test_only_a_named_source_marks_the_server(source, marked):
         assert (route, reason) == (delivery.NOT_TOP_LEVEL, f"thread_source {source!r}")
     else:
         assert route is None and reason.startswith("unpinned: "), (route, reason)
+
+
+def test_a_root_whose_ids_disagree_is_not_marked_as_another_kind():
+    wake = codex_queue.CodexWake(queue=Queue(), steer=Steer())
+    wake.observe({"_meta": {**meta(), "sessionId": OTHER}})
+    assert wake.address is None and wake.routes.get("last_route") is None
+    assert (wake.routes.get("last_route_reason") or "").startswith("unpinned: ")
 
 
 def test_an_unpinned_call_records_its_shape_never_a_value():
@@ -134,13 +120,14 @@ async def test_an_unpinned_shape_is_stored_and_a_pin_clears_it(lane):
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
         await call(wire, thread=OTHER, source=None)
-        await _until(lambda: (_route_row().get("last_route_reason") or "").startswith("unpinned: "))
-        assert _route_row().get("last_route") is None
+        await _until(lambda: (facts().get("last_route_reason") or "").startswith("unpinned: "))
+        assert "_meta keys [sessionId, threadId, x-codex-turn-metadata];" in facts()["last_route_reason"]
+        assert facts().get("last_route") is None
         sent = await server.send(from_agent="claude", to_agent=lane, message="hi")
         assert sent["recipient_delivery"] == "unknown", "a shape is no evidence of either"
         await call(wire)
         await queue.wait(1)  # pinned: the waiting mail is announced
-        await _until(lambda: not (_route_row().get("last_route_reason") or "").startswith("unpinned"))
+        await _until(lambda: not (facts().get("last_route_reason") or "").startswith("unpinned"))
         tg.cancel_scope.cancel()
 
 
@@ -162,18 +149,17 @@ async def test_a_top_level_call_after_a_subagents_clears_the_stored_mark(lane):
     async with anyio.create_task_group() as tg:
         wire, wake = await codex(tg, queue)
         await call(wire, thread=OTHER, source="subagent")
-        await _until(lambda: _route_row().get("last_route") == delivery.NOT_TOP_LEVEL)
+        await _until(lambda: facts().get("last_route") == delivery.NOT_TOP_LEVEL)
         await call(wire)
         # Before any notice could write a route over it: the pin itself clears it.
-        await _until(lambda: _route_row() and _route_row().get("last_route") is None)
-        assert _route_row().get("last_route_reason") is None
+        await _until(lambda: facts() and facts().get("last_route") is None)
+        assert facts().get("last_route_reason") is None
         mailbox.send("claude", lane, "one")
         await queue.wait(1)
         tg.cancel_scope.cancel()
 
 
-def test_push_facts_outrank_the_mark(tmp_path):
-    db = tmp_path / "mb.db"
+def test_push_facts_outrank_the_mark(db):
     now = mailbox._default_now()
     delivery.record(1, "k1", declared_at=now, db_path=db)
     for pid, key in ((1, "k1"), (2, "k2"), (3, "old")):
@@ -183,9 +169,8 @@ def test_push_facts_outrank_the_mark(tmp_path):
     assert got == {(1, "k1"): "declared", (2, "k2"): "not_top_level"}
 
 
-def test_a_holder_without_a_record_keeps_the_lane_unknown(tmp_path, monkeypatch):
+def test_a_holder_without_a_record_keeps_the_lane_unknown(own_store):
     """Two holders (older revisions can leave them): one marked, one silent."""
-    monkeypatch.setenv("HARDLINE_DB", str(tmp_path / "mb.db"))
     for pid, key in ((1, "k1"), (2, "k2")):
         delivery.record_routes(pid, key, last_route=delivery.NOT_TOP_LEVEL)
     now = mailbox._default_now()

@@ -1,0 +1,8 @@
+{
+  "file": "scripts/mutate.py",
+  "before": "order[k::n]",
+  "after": "order[k : k + len(order) // n]",
+  "tests": [
+    "tests/test_mutations.py::test_the_shares_are_the_whole_catalog_once"
+  ]
+}

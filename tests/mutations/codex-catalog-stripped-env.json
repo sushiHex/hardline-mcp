@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/adapters.py",
-  "before": "    for name in _AGENT_CHILD_STRIPPED_ENV:\n        env.pop(name, None)\n    try:\n        run = _run_cmd(",
-  "after": "    try:\n        run = _run_cmd(",
+  "before": "            [_prefix_for(\"codex\")[0], \"debug\", \"models\"],\n            env=_agent_env(env),",
+  "after": "            [_prefix_for(\"codex\")[0], \"debug\", \"models\"],\n            env=env or dict(os.environ),",
   "tests": [
     "tests/test_model_resolution.py::test_lookup_strips_what_every_spawned_codex_loses"
   ]

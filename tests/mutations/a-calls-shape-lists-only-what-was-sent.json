@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "        return meta.model_dump(by_alias=True, exclude_unset=True)\n",
+  "after": "        return meta.model_dump(by_alias=True)\n",
+  "tests": [
+    "tests/test_subagent_lanes.py::test_an_unpinned_shape_is_stored_and_a_pin_clears_it"
+  ]
+}

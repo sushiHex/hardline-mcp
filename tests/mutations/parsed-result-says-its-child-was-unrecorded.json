@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/adapters.py",
+  "before": "    \"elapsed_s\", \"timeout_s\", \"exit_code\", \"stdin_shortfall\", \"child_recorded\", \"warning\",\n",
+  "after": "    \"elapsed_s\", \"timeout_s\", \"exit_code\", \"stdin_shortfall\",\n",
+  "tests": [
+    "tests/test_adapters.py::test_a_parsed_result_says_a_cancel_could_not_reach_its_child"
+  ]
+}

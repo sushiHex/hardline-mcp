@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/codex_queue.py",
+  "before": "            if thread != self.address:\n                return (\n",
+  "after": "            if False:\n                return (\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_a_second_thread_is_refused_and_the_first_keeps_its_mail",
+    "tests/test_thread_names.py::test_a_desktop_thread_pins_and_only_a_second_one_is_refused"
+  ]
+}

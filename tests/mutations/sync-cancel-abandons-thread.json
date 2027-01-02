@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/server.py",
-  "before": "functools.partial(fn, prompt, **kwargs), abandon_on_cancel=True",
-  "after": "functools.partial(fn, prompt, **kwargs)",
+  "before": "functools.partial(_at_work()(fn), prompt, **kwargs), abandon_on_cancel=True",
+  "after": "functools.partial(_at_work()(fn), prompt, **kwargs)",
   "tests": [
     "tests/test_sync_agent.py::test_a_cancelled_call_kills_the_child_it_spawned"
   ]

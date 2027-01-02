@@ -4,7 +4,9 @@
 
 Set environment variables on the **MCP server registration**. Reconnect after
 changing its environment or updating the editable source; an already-running
-server retains its loaded code. `server_info()` reports the code revision,
+server retains its loaded code, except a Claude Code session's, which
+[is replaced when idle](session-continuity.md#a-server-that-is-replaced-while-you-work).
+`server_info()` reports the code revision,
 package version, module path, database path, limits, write gate, job counts,
 watcher command, and the agent executables a spawn would run. Check
 `code_revision` when confirming an update is loaded: it is the revision the
@@ -16,6 +18,12 @@ the same note, and `inbox` gives it once for each new checkout revision, so a
 session learns that newer code is waiting without being asked.
 
 ## Mailbox and CLI paths
+
+Every server keeps the store open while it runs. Stop them all before moving,
+replacing or deleting it; Windows refuses until then. Move or delete
+`mailbox.db-wal` together with `mailbox.db`: it can hold the newest mail, even
+after every server has stopped. To copy a store in use, run
+`VACUUM INTO 'copy.db'` in SQLite, or `.backup copy.db` in its shell.
 
 | Variable | Default / purpose |
 | --- | --- |
@@ -109,8 +117,9 @@ hardline-spawned Codex can read:
 - gh's configuration, where its token may live: `GH_CONFIG_DIR`,
   `$XDG_CONFIG_HOME/gh`, `%APPDATA%\GitHub CLI` and `~/.config/gh`, each that
   applies;
-- hardline's store: `~/.cache/hardline-mcp`, and `HARDLINE_DB` with its
-  journal files wherever it points;
+- hardline's store: `~/.cache/hardline-mcp`, `HARDLINE_DB` with its
+  journal files wherever it points, and `HARDLINE_GITHUB_SNAPSHOT_DIR`, where
+  stored GitHub snapshots (other reviews' diffs) are kept;
 - `~/.ssh`, so no git-over-SSH inside a reviewer.
 
 Each path is denied under its own spelling and its resolved one, so a
@@ -661,7 +670,9 @@ HARDLINE_CLAUDE_WEEKLY_RESERVE_PERCENT=5
 HARDLINE_QUOTA_ROUTER_TIMEOUT=30
 ```
 
-The collector is not included. Its snapshot must contain
+The collector is not included. On Windows, name an executable: a `.cmd` or
+`.bat` one is refused when an argument holds a character `cmd.exe` acts on, a
+parenthesis included. Its snapshot must contain
 `providers.{claude,chatgpt}.{status,weekly.remaining_percent}`. Missing,
 malformed, failed, or timed-out telemetry blocks routing instead of guessing.
 
@@ -680,4 +691,4 @@ The response's `routing` records non-default request options and whether an
 override applied; async jobs retain the same metadata. Authority is
 `caller_asserted`, not proof of owner approval. Invalid override attempts are
 recorded too, with overlong reasons bounded and truncation reported. The final
-locked check revalidates the request before launching.
+locked check reads the quota again before launching.

@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/bridge.py",
+  "before": "    if not _listening(port):\n        _run_task()\n",
+  "after": "    if not _listening(port):\n",
+  "tests": [
+    "tests/test_bridge.py::test_the_helper_names_its_session_and_starts_a_bridge_that_is_down"
+  ]
+}

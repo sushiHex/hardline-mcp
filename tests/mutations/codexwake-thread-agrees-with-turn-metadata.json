@@ -1,7 +1,7 @@
 {
   "file": "hardline_mcp/codex_queue.py",
-  "before": "    if thread is None or turn.get(\"thread_id\") not in (None, thread):\n",
-  "after": "    if thread is None:\n",
+  "before": "    ids = (meta.get(\"sessionId\"), turn.get(\"session_id\"), turn.get(\"thread_id\"))\n",
+  "after": "    ids = (meta.get(\"sessionId\"), turn.get(\"session_id\"))\n",
   "tests": [
     "tests/test_codex_queue.py::test_a_thread_id_that_disagrees_with_its_turn_metadata_is_ignored"
   ]

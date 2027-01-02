@@ -8,8 +8,7 @@ import pytest
 from hardline_mcp import jobs, mailbox, server
 
 
-def test_result_and_notice_commit_together(tmp_path):
-    db = tmp_path / "mb.db"
+def test_result_and_notice_commit_together(db):
     job_id = jobs.create(
         agent="codex", requester="claude", label="review", request={}, db_path=db
     )
@@ -39,8 +38,7 @@ def test_result_and_notice_commit_together(tmp_path):
     assert jobs.get(job_id, db_path=db)["result"] == result
 
 
-def test_cancelled_completion_notifies_once(tmp_path):
-    db = tmp_path / "mb.db"
+def test_cancelled_completion_notifies_once(db):
     job_id = jobs.create(
         agent="codex", requester="claude", label=None, request={}, db_path=db
     )

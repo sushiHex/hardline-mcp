@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/announce.py",
+  "before": "            if resting and self.outstanding is not None:\n                return False\n",
+  "after": "",
+  "tests": [
+    "tests/test_front.py::test_a_resting_wake_starts_no_notice"
+  ]
+}

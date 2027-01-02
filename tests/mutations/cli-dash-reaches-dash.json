@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/cli.py",
+  "before": "\"dash\": \"dash\"}",
+  "after": "\"dash\": \"report\"}",
+  "tests": [
+    "tests/test_cli_routing.py::test_each_subcommand_reaches_its_own_module[dash-dash]"
+  ]
+}

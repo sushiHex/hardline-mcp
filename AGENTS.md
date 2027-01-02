@@ -11,7 +11,7 @@
 
 Use Python 3.10+ in a virtual environment.
 
-- `python -m pip install -e ".[dev]"`: install editable source, pytest and pytest-xdist.
+- `python -m pip install -e ".[dev,codex-watch]"`: install editable source, pytest, pytest-xdist and the `websockets` the Codex wake tests need.
 - `python -m pytest -q -rs -n auto`: run the default suite in parallel and report skip reasons, matching CI.
 - `python -m pytest tests/test_mailbox.py -q`: run a focused test module.
 - `python -m pip wheel --no-deps . -w dist`: build a wheel using Hatchling.
@@ -29,7 +29,7 @@ Use pytest, with `@pytest.mark.anyio` for async tests. Name files `test_*.py` an
 
 For bug fixes, verify the regression test fails when the original defect is deliberately restored, then restore the fix. No numeric coverage threshold is configured.
 
-Live CLI tests require `HARDLINE_LIVE_TESTS=1` or `HARDLINE_TEST_SPAWN=1`, depending on the module, and consume plan tokens.
+Live tests are opt-in: `HARDLINE_LIVE_TESTS=1`, `HARDLINE_TEST_SPAWN=1`, `HARDLINE_LIVE_WATCH=1` or `HARDLINE_LIVE_SANDBOX=1`, depending on the module (see `docs/development.md`). All but the sandbox tests consume plan tokens.
 
 ## Commit & Pull Request Guidelines
 

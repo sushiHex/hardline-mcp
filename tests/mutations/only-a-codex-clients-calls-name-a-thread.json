@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": " and client is not None and client.clientInfo.name == codex_queue.CLIENT:\n",
+  "after": " and client is not None:\n",
+  "tests": [
+    "tests/test_codex_binding.py::test_another_clients_session_start_and_metadata_change_nothing"
+  ]
+}

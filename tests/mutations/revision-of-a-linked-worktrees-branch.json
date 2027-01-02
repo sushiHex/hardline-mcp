@@ -1,0 +1,9 @@
+{
+  "file": "hardline_mcp/server.py",
+  "before": "            branches = git / (git / \"commondir\").read_text(encoding=\"utf-8\").strip()\n",
+  "after": "            branches = git\n",
+  "tests": [
+    "tests/test_server.py::test_the_revision_is_read_from_any_checkout[loose-linked-worktree]",
+    "tests/test_server.py::test_the_revision_is_read_from_any_checkout[packed-linked-worktree]"
+  ]
+}
