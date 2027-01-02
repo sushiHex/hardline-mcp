@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sushiHex/hardline-mcp",
+  "title": "Hardline",
+  "description": "Durable messages and delegated work between local Claude Code, Codex and Hermes agents.",
+  "repository": {
+    "url": "https://github.com/sushiHex/hardline-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "hardline-mcp",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

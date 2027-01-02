@@ -323,5 +323,6 @@ conversation reclaimed its old lane and read its mail, given a turn by a
 `SessionStart` fork hook. An async Codex job survived an MCP reconnect: a
 `claude -p` submitted it and exited at completion, and `--resume` (a new server,
 the same lane) received its inbox notice, read the one completion notice and
-got the full result (#32). Still unobserved: inbox wake on Linux or macOS. See
+got the full result (#32). Inbox wake on Linux was watched with a stand-in for
+the model (2027-01-01). Still unobserved: inbox wake on macOS. See
 `docs/claude-inbox-wake.md`.
