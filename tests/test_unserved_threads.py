@@ -164,6 +164,13 @@ def test_a_heartbeat_does_not_write_a_right_record_again(db):
     assert written[0] == written[1]
 
 
+def test_its_own_id_claimed_as_a_name_is_told_of_with_no_address_recorded(db, clock):
+    """An older revision's server records none; one that died in the claim did not yet."""
+    mail(db, f"codex:{THREAD}")
+    bind(db, f"codex:{THREAD}", 1, pid=FIRST)
+    assert tell(db, clock) == THREAD
+
+
 def test_a_thread_that_claimed_its_own_id_has_one_row_for_it(db, clock):
     """Two rows could name two servers, and each would be told of."""
     lane = f"codex:{THREAD}"

@@ -463,9 +463,11 @@ def _restore_one(conn, c: dict, thread: str, pid: int, key, probe) -> Optional[t
 _NOTICE_REST = timedelta(hours=1)  # between two attempts at one thread
 
 # Every lane of a Codex thread, with the last server granted it there: the names
-# it claimed, and its own address, which a thread can also have claimed as a name.
+# it claimed, and its own address. A thread can have claimed that as a name too: it
+# counts only while no server has recorded the address, as an older one never does.
 _THREAD_LANES = (
     "(SELECT lane, thread, pid, process_key FROM thread_names WHERE lane != 'codex:' || thread"
+    " OR thread NOT IN (SELECT thread FROM thread_addresses)"
     " UNION ALL SELECT 'codex:' || thread, thread, pid, process_key FROM thread_addresses)"
 )
 

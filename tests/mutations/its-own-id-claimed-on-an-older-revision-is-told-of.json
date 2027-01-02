@@ -1,0 +1,8 @@
+{
+  "file": "hardline_mcp/sessions.py",
+  "before": " OR thread NOT IN (SELECT thread FROM thread_addresses)",
+  "after": "",
+  "tests": [
+    "tests/test_unserved_threads.py::test_its_own_id_claimed_as_a_name_is_told_of_with_no_address_recorded"
+  ]
+}
