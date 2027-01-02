@@ -68,6 +68,14 @@ acceptance covers idle wake, recipient isolation, stopped helpers, and Codex
 busy deferral and restart. See [recorded results](hardline-watch-design_2026-09-09.md#verification-and-measured-boundaries)
 for the tested clients and remaining boundaries.
 
+## Releasing
+
+Raise `version` in `pyproject.toml`, merge it on green CI, then publish a GitHub
+release tagged `v<version>`. The `release` workflow builds that tag, publishes it
+to PyPI and lists it in the official MCP registry (`server.json`; the version is
+filled in from the tag). No token is stored. PyPI never accepts the same version
+twice: a mistake needs the next one.
+
 ## Pull requests
 
 Keep changes focused, describe the resulting behavior, and report relevant

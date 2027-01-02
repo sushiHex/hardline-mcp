@@ -25,6 +25,7 @@ the implementation. Both records are at the end.
 | A busy session (2026-10-13) | 2.1.295, interactive: mail sent 5 s into a 60 s tool call; the notice arrived when that call returned, before the next one, and its receipt came back `accepted`. The running call was not interrupted. 2.1.296, a `claude -p` worker mid-command: the same. `-p` binds an inbox and writes a session record too, so hardline proves it the worker's own (`transport: "inbox"`). |
 | `crossSessionInbound` (2026-10-13, 2.1.296, `-p` workers, `--settings`) | Unset: delivered and receipted. `hold` and `refuse`: hardline's post succeeded (`last_push_at` recorded), the worker saw nothing, no receipt came back, so delivery turns `unreceipted` after the grace. In an interactive session the docs say `hold` shows the user a notice and releases it once `accept` applies; that was not observed. |
 | A move to the background (2026-10-13, 2.1.296, `/bg`) | The old host exited at once with its hardline; no viewer stayed. The background session reclaimed the old lane, prompted by a `SessionStart` fork hook and the MCP instructions, then took the old lane's notice, read and acked, 7 s after the send. See [session continuity](session-continuity.md#the-move-live-2026-10-13-claude-code-21296-windows). |
+| Linux (2027-01-01) | 2.1.358, interactive, Ubuntu 24.04 on WSL2, hardline installed as a package. Two runs, each with a new store and session: 30 s idle with no mail, no turn; then one message from a second hardline, a turn about 3 s later, its `inbox` call's receipt `accepted`, delivery `receipted`, one notice. A local stand-in played the model, so this shows the wake, not that a model obeys it. `inbox` and `ack` were allowlisted. |
 | Host limits (docs) | Per-sender rate limit, identical repeats dropped, at most 50 queued. One notice at a time, each with its own nonce, stays inside all three. |
 
 ## Design
@@ -188,9 +189,9 @@ post real notices into it.
 - Spawned agents never inherit either variable.
 - The Codex suite runs unchanged against the extracted core.
 
-Live, still to do: Linux and macOS. Done: an idle session woken through
-hardline itself (2026-10-08), a busy one, `crossSessionInbound` and a move to
-the background (2026-10-13, Evidence above).
+Live, still to do: macOS. Done: an idle session woken through hardline itself
+(2026-10-08; on Linux 2027-01-01), a busy one, `crossSessionInbound` and a move
+to the background (2026-10-13, Evidence above).
 
 ## Alternatives considered (2026-10-07/08)
 

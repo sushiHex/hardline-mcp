@@ -1,6 +1,6 @@
-# Publishes a GitHub release to PyPI by Trusted Publishing: PyPI accepts this
-# workflow's OIDC identity, so no token is stored anywhere. Two jobs, so the
-# build and whatever it installs never hold that identity.
+# Publishes a GitHub release to PyPI, then lists it in the official MCP registry.
+# Both accept this workflow's OIDC identity, so no token is stored anywhere. The
+# build is a job of its own: whatever it installs never holds that identity.
 name: release
 
 on:
@@ -51,3 +51,26 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the registry's publisher, by version and digest
+        run: |
+          curl -fsSL -o publisher.tar.gz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.69/mcp-publisher_linux_amd64.tar.gz
+          echo "f750aaa8036cc1073286149f22e1d45a11bbc06b6854b64486d812d24e4217be  publisher.tar.gz" | sha256sum -c
+          tar xzf publisher.tar.gz mcp-publisher
+      - name: List this version
+        # server.json has no version: pyproject.toml's is the only one, and
+        # `build` checked the tag against it. The publisher itself waits for
+        # PyPI to serve it.
+        run: |
+          jq --arg v "${GITHUB_REF_NAME#v}" '.version = $v | .packages[0].version = $v' server.json > filled.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing filled.json
